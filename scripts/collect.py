@@ -131,14 +131,14 @@ def discover_urls():
                 "utf-8-sig", errors="ignore"
             )
             match = re.search(
-                r"DEFAULT_SUBSCRIPTION_URLS\\s*=\\s*\\[(.*?)\\];",
+                r"DEFAULT_SUBSCRIPTION_URLS\s*=\s*\[(.*?)\];",
                 content,
                 flags=re.S,
             )
             if not match:
                 raise RuntimeError("DEFAULT_SUBSCRIPTION_URLS list not found")
             urls = []
-            for value in re.findall(r"['\\\"](https://[^'\\\"]+)['\\\"]", match.group(1)):
+            for value in re.findall(r"['\"](https://[^'\"]+)['\"]", match.group(1)):
                 value = value.strip()
                 parsed = urlsplit(value)
                 if parsed.hostname == "raw.githubusercontent.com" and safe_url(value):
