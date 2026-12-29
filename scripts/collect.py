@@ -118,21 +118,38 @@ def source_files():
 
 
 def discover_urls():
-    urls = set()
-    for branch, path in source_files():
-        raw = f"https://raw.githubusercontent.com/{REPO}/{branch}/{path}"
+    """
+    Read only the explicit subscription source list from NiREvil/vless.
+    Do not crawl arbitrary HTTPS links across documentation and DNS lists.
+    """
+    for branch in BRANCHES:
+        source_file = (
+            f"https://raw.githubusercontent.com/{REPO}/{branch}/edge/all-in-one.js"
+        )
         try:
-            text = decode_text(get_bytes(raw, MAX_FILE_BYTES))
-            for match in URL_RE.findall(text):
-                candidate = match.rstrip(".,;:!?)]}")
-                candidate = re.sub(
-                    r"^https://github\.com/([^/]+/[^/]+)/blob/",
-                    r"https://raw.githubusercontent.com/\1/", candidate)
-                if safe_url(candidate):
-                    urls.add(candidate)
+            content = get_bytes(source_file, MAX_FILE_BYTES).decode(
+                "utf-8-sig", errors="ignore"
+            )
+            match = re.search(
+                r"DEFAULT_SUBSCRIPTION_URLS\\s*=\\s*\\[(.*?)\\];",
+                content,
+                flags=re.S,
+            )
+            if not match:
+                raise RuntimeError("DEFAULT_SUBSCRIPTION_URLS list not found")
+            urls = []
+            for value in re.findall(r"['\\\"](https://[^'\\\"]+)['\\\"]", match.group(1)):
+                value = value.strip()
+                parsed = urlsplit(value)
+                if parsed.hostname == "raw.githubusercontent.com" and safe_url(value):
+                    urls.append(value)
+            if not urls:
+                raise RuntimeError("No approved raw GitHub subscription URLs found")
+            print(f"Loaded {len(urls)} subscription URLs from edge/all-in-one.js")
+            return set(urls)
         except Exception as exc:
-            print(f"Skipping repository file {path}: {exc}", file=sys.stderr)
-    return urls
+            print(f"Source-list lookup {branch} failed: {exc}", file=sys.stderr)
+    raise RuntimeError("Could not load subscription URLs from NiREvil/vless")
 
 
 def extract_lines(text: str):
