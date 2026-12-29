@@ -1,6 +1,10 @@
 name: Update collected configs
 
 on:
+  push:
+    paths:
+      - "scripts/collect.py"
+      - ".github/workflows/update.yml"
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
