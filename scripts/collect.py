@@ -10,8 +10,8 @@ REPO = "NiREvil/vless"
 BRANCHES = ("main", "master")
 MAX_REPO_FILES, MAX_FILE_BYTES, MAX_SOURCE_BYTES = 400, 1_000_000, 2_000_000
 TIMEOUT, MAX_REDIRECTS = (8, 18), 4
-CONFIG_RE = re.compile(r"(?im)^[ \\t]*(?:vless|vmess|trojan|ss|ssr|socks|socks5|hysteria2?|hy2|tuic|wireguard)://[^\\s<>\\\"']+")
-URL_RE = re.compile(r"https?://[^\\s<>\\\"'\`()\\[\\]{}]+", re.I)
+CONFIG_RE = re.compile(r"(?im)^[ \t]*(?:vless|vmess|trojan|ss|ssr|socks|socks5|hysteria2?|hy2|tuic|wireguard)://[^\s<>\\"']+")
+URL_RE = re.compile(r"https?://[^\s<>\\"'\`()\[\]{}]+", re.I)
 SCHEME_RE = re.compile(r"(?i)(?:vless|vmess|trojan|ss|ssr|socks5?|hysteria2?|hy2|tuic|wireguard)://")
 SEEDS = [
 "https://raw.githubusercontent.com/EEvanescence/4Diana/main/By-protocol/hy2.txt",
@@ -74,7 +74,7 @@ def get_bytes(url, limit):
 
 def decode_text(data):
     text = data.decode("utf-8-sig", errors="ignore")
-    compact = re.sub(r"\\s+", "", text)
+    compact = re.sub(r"\s+", "", text)
     if compact and len(compact) >= 24 and re.fullmatch(r"[A-Za-z0-9_+/=-]+", compact):
         try:
             decoded = base64.b64decode(compact + "=" * (-len(compact) % 4), altchars=b"-_", validate=False)
@@ -126,7 +126,7 @@ def discover_urls():
             content = decode_text(get_bytes(raw, MAX_FILE_BYTES))
             for match in URL_RE.findall(content):
                 candidate = match.rstrip(".,;:!?")
-                candidate = re.sub(r"^https://github\\.com/([^/]+/[^/]+)/blob/", r"https://raw.githubusercontent.com/\\1/", candidate)
+                candidate = re.sub(r"^https://github\.com/([^/]+/[^/]+)/blob/", r"https://raw.githubusercontent.com/\1/", candidate)
                 if safe_url(candidate):
                     urls.add(candidate)
         except Exception as exc:
@@ -155,10 +155,10 @@ def main():
     if len(ordered) < 3:
         print("Too few valid configs; keeping the previous output.", file=sys.stderr)
         return 2
-    with open("all.txt", "w", encoding="utf-8", newline="\\n") as f:
-        f.write("\\n".join(ordered) + "\\n")
-    with open("sources.txt", "w", encoding="utf-8", newline="\\n") as f:
-        f.write("\\n".join(sorted(good_sources)) + "\\n")
+    with open("all.txt", "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(ordered) + "\n")
+    with open("sources.txt", "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(sorted(good_sources)) + "\n")
     print(f"Saved {len(ordered)} unique configs from {len(good_sources)} working sources")
     return 0
 
