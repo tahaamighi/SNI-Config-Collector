@@ -1,7 +1,2 @@
-https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt
-https://raw.githubusercontent.com/Mosifree/-FREE2CONFIG/refs/heads/main/Reality
-https://raw.githubusercontent.com/SeyedNG/proxy/refs/heads/main/configs/proxy_configs_tested.txt
-https://raw.githubusercontent.com/iampedii/whitedns-sub/refs/heads/main/base64.txt
-https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/refs/heads/main/BLACK_SS%2BAll_RUS.txt
-https://raw.githubusercontent.com/sakha1370/OpenRay/refs/heads/main/output_iran/iran_top100_checked.txt
-https://raw.githubusercontent.com/teknovpnhub/v2ray-subscription/refs/heads/main/servers.txt
+NiREvil/vless/main/edge/waste/simple-worker.js
+NiREvil/vless/main/sub/cf-for-pattng.txt
