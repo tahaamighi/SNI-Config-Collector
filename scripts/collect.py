@@ -10,8 +10,8 @@ REPO = "NiREvil/vless"
 BRANCHES = ("main", "master")
 MAX_REPO_FILES, MAX_FILE_BYTES, MAX_SOURCE_BYTES = 400, 1_000_000, 2_000_000
 TIMEOUT, MAX_REDIRECTS = (8, 18), 4
-CONFIG_RE = re.compile(r"(?im)^[ \t]*(?:vless|vmess|trojan|ss|ssr|socks|socks5|hysteria2?|hy2|tuic|wireguard)://[^\s<>\\"']+")
-URL_RE = re.compile(r"https?://[^\s<>\\"'\`()\[\]{}]+", re.I)
+CONFIG_RE = re.compile(r'(?im)^[ \t]*(?:vless|vmess|trojan|ss|ssr|socks|socks5|hysteria2?|hy2|tuic|wireguard)://\S+')
+URL_RE = re.compile(r'https?://\S+', re.I)
 SCHEME_RE = re.compile(r"(?i)(?:vless|vmess|trojan|ss|ssr|socks5?|hysteria2?|hy2|tuic|wireguard)://")
 SEEDS = [
 "https://raw.githubusercontent.com/EEvanescence/4Diana/main/By-protocol/hy2.txt",
