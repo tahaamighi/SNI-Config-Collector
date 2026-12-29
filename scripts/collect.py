@@ -296,14 +296,24 @@ def select_diverse(items, limit):
     return selected[:limit]
 
 
+def number_configs(links):
+    """Replace display names (URI fragments) with simple sequential numbers."""
+    numbered = []
+    for index, link in enumerate(dict.fromkeys(links), start=1):
+        u = urlsplit(link)
+        numbered.append(urlunsplit((u.scheme, u.netloc, u.path, u.query, str(index))))
+    return numbered
+
+
 def write_if_any(path, links, minimum=1):
     unique = list(dict.fromkeys(links))
     if len(unique) < minimum:
         print(f"{path}: only {len(unique)} candidate(s); keeping previous file.")
         return False
+    numbered = number_configs(unique)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(unique) + ("\n" if unique else ""))
-    print(f"{path}: saved {len(unique)} links")
+        f.write("\n".join(numbered) + ("\n" if numbered else ""))
+    print(f"{path}: saved {len(numbered)} links")
     return True
 
 
