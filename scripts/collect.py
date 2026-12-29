@@ -10,7 +10,7 @@ import re
 import socket
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import parse_qs, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
 
 import requests
 
@@ -28,7 +28,7 @@ RNG = random.SystemRandom()
 
 URL_RE = re.compile(r'https?://[^\s<>"\']+', re.I)
 SCHEME_RE = re.compile(r"(?i)(?:vless|trojan)://")
-CONFIG_RE = re.compile(r"(?im)^[ \t]*(?:vless|trojan)://\S+")
+CONFIG_RE = re.compile(r"(?i)(?:vless|trojan)://[^\s]+")
 ALLOWED_EXT = (".md", ".txt", ".json", ".yaml", ".yml", ".js", ".ts",
                ".html", ".conf", ".list", ".toml")
 SESSION = requests.Session()
@@ -103,73 +103,34 @@ def decode_text(data: bytes) -> str:
 
 
 def source_files():
+    """Discover text/config files stored inside NiREvil/vless itself."""
     for branch in BRANCHES:
         api = f"https://api.github.com/repos/{REPO}/git/trees/{branch}?recursive=1"
         try:
             tree = json.loads(get_bytes(api, 8_000_000))
-            paths = [x["path"] for x in tree.get("tree", [])
-                     if x.get("type") == "blob"
-                     and x.get("size", 0) <= MAX_FILE_BYTES
-                     and x["path"].lower().endswith(ALLOWED_EXT)]
-            return [(branch, p) for p in paths[:MAX_REPO_FILES]]
+            paths = [
+                x["path"] for x in tree.get("tree", [])
+                if x.get("type") == "blob"
+                and 0 < x.get("size", 0) <= MAX_FILE_BYTES
+                and x["path"].lower().endswith(ALLOWED_EXT)
+            ]
+            if not paths:
+                raise RuntimeError("No eligible text/config files found")
+            selected = [(branch, path) for path in paths[:MAX_REPO_FILES]]
+            print(f"Discovered {len(selected)} in-repository files from {REPO}")
+            return selected
         except Exception as exc:
             print(f"Tree lookup {branch} failed: {exc}", file=sys.stderr)
     raise RuntimeError("Could not read NiREvil/vless repository tree")
 
 
-def discover_urls():
-    """
-    Read only the explicit subscription source list from NiREvil/vless.
-    Do not crawl arbitrary HTTPS links across documentation and DNS lists.
-    """
-    for branch in BRANCHES:
-        source_file = (
-            f"https://raw.githubusercontent.com/{REPO}/{branch}/edge/all-in-one.js"
-        )
-        try:
-            content = get_bytes(source_file, MAX_FILE_BYTES).decode(
-                "utf-8-sig", errors="ignore"
-            )
-            match = re.search(
-                r"DEFAULT_SUBSCRIPTION_URLS\s*=\s*\[(.*?)\];",
-                content,
-                flags=re.S,
-            )
-            if not match:
-                raise RuntimeError("DEFAULT_SUBSCRIPTION_URLS list not found")
-            urls = []
-            for value in re.findall(r"['\"](https://[^'\"]+)['\"]", match.group(1)):
-                value = value.strip()
-                parsed = urlsplit(value)
-                if parsed.hostname == "raw.githubusercontent.com" and safe_url(value):
-                    urls.append(value)
-            if not urls:
-                raise RuntimeError("No approved raw GitHub subscription URLs found")
-            print(f"Loaded {len(urls)} subscription URLs from edge/all-in-one.js")
-            return set(urls)
-        except Exception as exc:
-            print(f"Source-list lookup {branch} failed: {exc}", file=sys.stderr)
-    raise RuntimeError("Could not load subscription URLs from NiREvil/vless")
-
-
 def extract_lines(text: str):
     found = []
-    for line in text.splitlines():
-        line = line.strip().lstrip("\ufeff")
-        if not line or line.startswith(("#", ";", "//")):
-            continue
-        match = CONFIG_RE.match(line)
-        if match:
-            item = match.group(0).rstrip("),;]")
-            if item not in found:
-                found.append(item)
-    if not found and SCHEME_RE.search(text):
-        for match in CONFIG_RE.finditer(text):
-            item = match.group(0).strip().rstrip("),;]")
-            if item and item not in found:
-                found.append(item)
+    for match in CONFIG_RE.finditer(text):
+        item = match.group(0).strip().rstrip("),;]}\"'").strip()
+        if item and item not in found:
+            found.append(item)
     return found
-
 
 def valid_sni(value: str) -> bool:
     if not value or len(value) > 253:
@@ -268,12 +229,17 @@ def make_variants(item):
     return list(dict.fromkeys(links)), ips
 
 
-def fetch_source(url):
+def fetch_source(source):
+    branch, path = source
+    encoded_path = "/".join(quote(part, safe="") for part in path.split("/"))
+    url = f"https://raw.githubusercontent.com/{REPO}/{branch}/{encoded_path}"
+    label = f"{REPO}/{branch}/{path}"
     try:
-        return url, extract_lines(decode_text(get_bytes(url, MAX_SOURCE_BYTES)))
+        content = decode_text(get_bytes(url, MAX_SOURCE_BYTES))
+        return label, extract_lines(content)
     except Exception as exc:
-        print(f"Source failed: {url} ({exc})", file=sys.stderr)
-        return url, []
+        print(f"Source failed: {label} ({exc})", file=sys.stderr)
+        return label, []
 
 
 def quality(item, has_ip):
@@ -318,11 +284,11 @@ def write_if_any(path, links, minimum=1):
 
 
 def main():
-    urls = sorted(discover_urls())
-    print(f"Discovered {len(urls)} URLs from {REPO}")
+    sources = source_files()
+    print(f"Scanning {len(sources)} files stored in {REPO}")
     all_raw, good_sources = set(), []
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futures = [pool.submit(fetch_source, url) for url in urls]
+        futures = [pool.submit(fetch_source, source) for source in sources]
         for future in as_completed(futures):
             url, links = future.result()
             if links:
