@@ -45,7 +45,7 @@ def text_response(url: str, limit: int = MAX_FILE_BYTES) -> str:
     if len(data) > limit or b"\x00" in data[:4096]:
         return ""
     content = data.decode("utf-8-sig", errors="ignore")
-    compact = re.sub(r"\\s+", "", content)
+    compact = re.sub(r"\s+", "", content)
     if len(compact) >= 24 and re.fullmatch(r"[A-Za-z0-9_+/=-]+", compact):
         try:
             decoded = base64.b64decode(compact + "=" * (-len(compact) % 4), altchars=b"-_", validate=False)
