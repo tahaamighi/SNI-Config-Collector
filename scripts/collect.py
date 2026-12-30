@@ -254,43 +254,53 @@ def collect_repo(repo: str):
                 print("RELEASE ASSET SKIP " + label + ": " + str(exc), file=sys.stderr)
     return sorted(config_links), sorted(source_names)
 
+def xray_source_urls(markdown: str) -> list[str]:
+    """Return only HTTP(S) links inside NiREvil/vless README's XRAY section."""
+    lines = markdown.splitlines()
+    start = next((i for i, line in enumerate(lines) if re.match(r"^##\s+XRAY\s*$", line, re.IGNORECASE)), None)
+    if start is None:
+        raise RuntimeError("NiREvil README has no XRAY section")
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^##\s+", lines[i])), len(lines))
+    section = "\n".join(lines[start + 1:end])
+    urls = set()
+    for match in re.findall(r"https?://[^\s<>\"')\]]+", section, flags=re.IGNORECASE):
+        url = match.rstrip(".,;:")
+        if url:
+            urls.add(url)
+    if not urls:
+        raise RuntimeError("NiREvil XRAY section contains no source URLs")
+    return sorted(urls, key=str.casefold)
+
+
 def main() -> int:
-    index_url = "https://raw.githubusercontent.com/" + ROOT_REPO + "/main/" + INDEX_PATH
+    readme_url = "https://raw.githubusercontent.com/" + ROOT_REPO + "/main/README.md"
     try:
-        index = text_response(index_url, 2 * 1024 * 1024)
+        readme = text_response(readme_url, 4 * 1024 * 1024)
+        sources = xray_source_urls(readme)
     except Exception as exc:
-        print("Cannot read NiREvil ProxyIP index: " + str(exc), file=sys.stderr)
+        print("Cannot read NiREvil XRAY source list; existing all.txt is preserved: " + str(exc), file=sys.stderr)
         return 2
-    # Crawl the complete ProxyIP.md section and every Markdown page in the
-    # NiREvil/vless repository. This includes linked daily lists, country
-    # indexes, tool pages, and GitHub repositories referenced anywhere in them.
-    repositories = set(github_repositories(index))
-    try:
-        root_branches = list_branches(ROOT_REPO)
-        markdown_jobs = []
-        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            for branch in root_branches:
-                for entry in tree_entries(ROOT_REPO, branch):
-                    path = entry.get("path", "")
-                    size = entry.get("size", 0) or 0
-                    if path.lower().endswith((".md", ".markdown")) and 0 < size <= MAX_FILE_BYTES:
-                        markdown_jobs.append(pool.submit(
-                            text_response, branch_file_url(ROOT_REPO, branch, path)
-                        ))
-            for future in as_completed(markdown_jobs):
-                try:
-                    repositories.update(github_repositories(future.result()))
-                except Exception:
-                    continue
-    except Exception as exc:
-        print("Linked-page discovery warning: " + str(exc), file=sys.stderr)
-    repositories = sorted(repositories, key=str.casefold)
-    print("GitHub repositories linked throughout NiREvil/vless ProxyIP section: " + str(len(repositories)), flush=True)
-    all_links, all_sources = set(), set()
-    for repo in repositories:
-        links, sources = collect_repo(repo)
-        all_links.update(links)
-        all_sources.update(sources)
+
+    print("NiREvil XRAY section: " + str(len(sources)) + " listed source URLs", flush=True)
+    all_links, successful_sources = set(), set()
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        future_map = {pool.submit(text_response, url): url for url in sources}
+        completed = 0
+        for future in as_completed(future_map):
+            url = future_map[future]
+            completed += 1
+            try:
+                content = future.result()
+                if content:
+                    found = extract_configs(content)
+                    if found:
+                        all_links.update(found)
+                        successful_sources.add(url)
+            except Exception as exc:
+                print("SOURCE SKIP " + url + ": " + str(exc), file=sys.stderr, flush=True)
+            if completed % 10 == 0 or completed == len(sources):
+                print("  Sources checked: " + str(completed) + "/" + str(len(sources)), flush=True)
+
     ordered = sorted(all_links, key=str.casefold)
     if not ordered:
         print("No eligible TLS VLESS/Trojan links found; existing all.txt is preserved.")
@@ -300,10 +310,9 @@ def main() -> int:
     except Exception as exc:
         print("Cannot fetch official Cloudflare IPv4 ranges; existing all.txt is preserved: " + str(exc), file=sys.stderr)
         return 2
-    # SNI and port are intentionally left for SNI-GUI to set. Each unique
-    # configuration receives an independently selected Cloudflare IPv4;
-    # every other URI component, including credentials and query parameters,
-    # is retained exactly.
+
+    # Preserve the original SNI, port, credentials and all other URI parameters.
+    # Each unique configuration receives its own randomly selected Cloudflare IPv4.
     ordered = [
         replace_server_with_cloudflare_ipv4(link, cloudflare_networks)
         for link in ordered
@@ -312,10 +321,11 @@ def main() -> int:
         output.write("\n".join(ordered) + "\n")
     os.replace("all.txt.tmp", "all.txt")
     with open("sources.txt.tmp", "w", encoding="utf-8", newline="\n") as output:
-        output.write("\n".join(sorted(all_sources)) + ("\n" if all_sources else ""))
+        output.write("\n".join(sorted(successful_sources, key=str.casefold)) + ("\n" if successful_sources else ""))
     os.replace("sources.txt.tmp", "sources.txt")
-    print("Completed: " + str(len(ordered)) + " unique TLS VLESS/Trojan links", flush=True)
+    print("Completed: " + str(len(ordered)) + " unique TLS VLESS/Trojan links from " + str(len(successful_sources)) + " sources", flush=True)
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
