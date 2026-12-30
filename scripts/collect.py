@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collect TLS VLESS/Trojan links from GitHub repositories linked by NiREvil/vless."""
 from __future__ import annotations
-import base64, ipaddress, os, re, socket, sys
+import base64, ipaddress, os, random, re, socket, sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 import requests
@@ -15,12 +15,12 @@ WORKERS = 12
 MAX_CONFIGS = 1000
 RNG = random.SystemRandom()
 GITHUB_REPO_RE = re.compile(
-    r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)",
+    r"https?://(?:www\\.)?github\\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)",
     re.IGNORECASE,
 )
-CONFIG_RE = re.compile(r"""(?i)(?:vless|trojan)://[^\s<>"']+""")
+CONFIG_RE = re.compile(r"""(?i)(?:vless|trojan)://[^\\s<>"']+""")
 DOMAIN_RE = re.compile(
-    r"(?i)(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\.?$"
+    r"(?i)(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}\\.?$"
 )
 SUPPORTED_TRANSPORTS = {"tcp", "raw", "ws", "grpc"}
 TOKEN = os.environ.get("GITHUB_TOKEN", "")
@@ -38,10 +38,10 @@ def api_json(url: str):
 
 def text_response(url: str, limit: int = MAX_FILE_BYTES) -> str:
     data = request(url).content
-    if len(data) > limit or b"\x00" in data[:4096]:
+    if len(data) > limit or b"\\x00" in data[:4096]:
         return ""
     content = data.decode("utf-8-sig", errors="ignore")
-    compact = re.sub(r"\s+", "", content)
+    compact = re.sub(r"\\s+", "", content)
     if len(compact) >= 24 and re.fullmatch(r"[A-Za-z0-9_+/=-]+", compact):
         try:
             decoded = base64.b64decode(compact + "=" * (-len(compact) % 4), altchars=b"-_", validate=False)
@@ -235,7 +235,7 @@ def collect_repo(repo: str):
                 content = future.result()
                 scanned += 1
                 if content:
-                    if re.search(r"proxy[\s_-]?ip", content, re.IGNORECASE):
+                    if re.search(r"proxy[\\s_-]?ip", content, re.IGNORECASE):
                         proxyip_evidence = True
                     found = extract_configs(content)
                     if found:
@@ -268,13 +268,13 @@ def collect_repo(repo: str):
 def xray_source_urls(markdown: str) -> list[str]:
     """Return only HTTP(S) links inside NiREvil/vless README's XRAY section."""
     lines = markdown.splitlines()
-    start = next((i for i, line in enumerate(lines) if re.match(r"^##\s+XRAY\s*$", line, re.IGNORECASE)), None)
+    start = next((i for i, line in enumerate(lines) if re.match(r"^##\\s+XRAY\\s*$", line, re.IGNORECASE)), None)
     if start is None:
         raise RuntimeError("NiREvil README has no XRAY section")
-    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^##\s+", lines[i])), len(lines))
-    section = "\n".join(lines[start + 1:end])
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^##\\s+", lines[i])), len(lines))
+    section = "\\n".join(lines[start + 1:end])
     urls = set()
-    for match in re.findall(r"https?://[^\s<>\"')\]]+", section, flags=re.IGNORECASE):
+    for match in re.findall(r"https?://[^\\s<>\\\"')\\]]+", section, flags=re.IGNORECASE):
         url = match.rstrip(".,;:")
         if url:
             urls.add(url)
@@ -342,11 +342,11 @@ def main() -> int:
     if len(ordered) > MAX_CONFIGS:
         ordered = ordered[:MAX_CONFIGS]
         print("Limited output to the first " + str(MAX_CONFIGS) + " verified Worker configs", flush=True)
-    with open("all.txt.tmp", "w", encoding="utf-8", newline="\n") as output:
-        output.write("\n".join(ordered) + "\n")
+    with open("all.txt.tmp", "w", encoding="utf-8", newline="\\n") as output:
+        output.write("\\n".join(ordered) + "\\n")
     os.replace("all.txt.tmp", "all.txt")
-    with open("sources.txt.tmp", "w", encoding="utf-8", newline="\n") as output:
-        output.write("\n".join(sorted(successful_sources, key=str.casefold)) + ("\n" if successful_sources else ""))
+    with open("sources.txt.tmp", "w", encoding="utf-8", newline="\\n") as output:
+        output.write("\\n".join(sorted(successful_sources, key=str.casefold)) + ("\\n" if successful_sources else ""))
     os.replace("sources.txt.tmp", "sources.txt")
     print("Completed: " + str(len(ordered)) + " verified workers.dev TLS VLESS/Trojan links from " + str(len(successful_sources)) + " sources", flush=True)
     return 0
