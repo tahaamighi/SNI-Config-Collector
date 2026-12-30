@@ -274,8 +274,8 @@ def xray_source_urls(markdown: str) -> list[str]:
     end = next((i for i in range(start + 1, len(lines)) if re.match(r"^##\s+", lines[i])), len(lines))
     section = "\n".join(lines[start + 1:end])
     urls = set()
-    for match in re.findall(r"https?://[^\s<>\\"')\]]+", section, flags=re.IGNORECASE):
-        url = match.rstrip(".,;:")
+    for match in re.findall(r"https?://[^\s<>)]+".replace(" ", ""), section, flags=re.IGNORECASE):
+        url = match.rstrip("\\"'.,;:)]")
         if url:
             urls.add(url)
     if not urls:
