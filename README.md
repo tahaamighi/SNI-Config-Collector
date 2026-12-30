@@ -19,15 +19,14 @@ A configuration is included only when all of the following hold:
 - Its TLS fingerprint is `fp=chrome`.
 - At least one of the `sni` or `host` values is a native `*.workers.dev` hostname.
 - Its connection address is a valid IP address or hostname. The address does not need to belong to Cloudflare; the original address is preserved.
-- It passes a real HTTPS request through Xray-core to Cloudflare's trace endpoint from the GitHub Actions runner.
 
 ## Important limitations
 
 - Only native `workers.dev` hostnames are recognized as Worker domains. Custom domains are not accepted because their association with a Cloudflare Worker cannot be established reliably from the URI alone.
-- A Worker hostname in SNI or Host is a structural match; it does not prove that the Worker is active, implements a particular proxy behavior, or that a connection will succeed.
-- Only configurations that pass the live HTTPS test are published. The test reflects connectivity from the GitHub Actions runner and does not guarantee availability from every network or device.
-- If no candidates pass the filters, the run fails safely and preserves the previous `all.txt`.
-- Duplicate links are removed. Output is capped at 100 live-tested entries.
+- A Worker hostname in SNI or Host is only a structural match; it does not prove that the Worker is active, implements a particular proxy behavior, or that a connection will succeed.
+- Configurations are not tested for live connectivity. Some or all entries may be offline or unusable.
+- If no candidates pass the structural filters, the run fails safely and preserves the previous `all.txt`.
+- Duplicate links are removed. Output is capped at 100 entries.
 - Unavailable source URLs are skipped while other sources continue.
 - Public third-party configurations are untrusted and may be unstable. Do not use them for sensitive accounts.
 
