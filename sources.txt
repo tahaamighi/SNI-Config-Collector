@@ -37,3 +37,4 @@ https://raw.githubusercontent.com/V2RayRoot/V2RayConfig/refs/heads/main/Config/v
 https://raw.githubusercontent.com/youfoundamin/V2rayCollector/main/vless_iran.txt
 https://shadows-back.pages.dev/all
 https://sub.namazvpn.workers.dev
+https://v2.alicivil.workers.dev
