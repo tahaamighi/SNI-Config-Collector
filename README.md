@@ -1,31 +1,31 @@
 # SNI Config Collector
 
-Collects structurally valid TLS VLESS and Trojan share links from the source URLs listed in the [XRAY section of NiREvil/vless](https://github.com/NiREvil/vless#xray), then filters them to native Cloudflare Workers hostnames.
+Collects VLESS TLS WebSocket share links from the source URLs listed in the [XRAY section of NiREvil/vless](https://github.com/NiREvil/vless#xray), then keeps only configurations that contain a native Cloudflare Workers hostname in the SNI or WebSocket Host field.
 
 ## Subscription
 
-- **[all.txt](https://raw.githubusercontent.com/tahaamighi/SNI-Config-Collector/main/all.txt)** — combined output containing only accepted Worker-domain candidates.
-- [sources.txt](https://raw.githubusercontent.com/tahaamighi/SNI-Config-Collector/main/sources.txt) — source URLs that supplied structurally valid TLS VLESS/Trojan candidates before Worker-domain and DNS filtering.
+- **[all.txt](https://raw.githubusercontent.com/tahaamighi/SNI-Config-Collector/main/all.txt)** — combined output containing configurations that match the acceptance rules.
+- [sources.txt](https://raw.githubusercontent.com/tahaamighi/SNI-Config-Collector/main/sources.txt) — source URLs that supplied matching configurations.
 
 ## Acceptance rules
 
 A configuration is included only when all of the following hold:
 
-- It is a VLESS or Trojan URI with explicit `security=tls`.
-- Its transport is TCP, RAW, WS, or gRPC.
-- Its address is a native `*.workers.dev` hostname.
-- DNS resolution returns at least one IPv4 address, and every returned IPv4 address belongs to a network in Cloudflare's official IPv4 CIDR list fetched from `https://api.cloudflare.com/client/v4/ips`.
-- Its URI is structurally valid and its endpoint/port are valid.
-
-The original Worker hostname is preserved as the connection address. The collector does not replace it with a Cloudflare IP. Credentials, port, SNI, transport settings, paths, host headers, fingerprints, fragments, and other URI parameters are retained.
+- It is a VLESS URI.
+- It uses explicit `security=tls`.
+- It uses WebSocket transport: `type=ws`.
+- Its port is `443`.
+- It includes non-empty `sni`, `host`, and `path` parameters.
+- Its TLS fingerprint is `fp=chrome`.
+- At least one of the `sni` or `host` values is a native `*.workers.dev` hostname.
+- Its connection address is a valid IP address or hostname. The address does not need to belong to Cloudflare; the original address is preserved.
 
 ## Important limitations
 
-- Native `workers.dev` hostnames are accepted. Custom domains are excluded because DNS records alone cannot prove that a custom domain is attached to a Cloudflare Worker.
-- DNS membership in Cloudflare's published IP ranges is only a network-level check. It does not prove that the hostname is a working Worker, that the Worker implements a particular proxy behavior, or that a connection will succeed.
-- DNS answers can change. Validation reflects the answers observed during that collection run.
+- Only native `workers.dev` hostnames are recognized as Worker domains. Custom domains are not accepted because their association with a Cloudflare Worker cannot be established reliably from the URI alone.
+- A Worker hostname in SNI or Host is a structural match; it does not prove that the Worker is active, implements a particular proxy behavior, or that a connection will succeed.
 - Configurations are not connection-tested.
-- If Cloudflare's official IP-range API is unavailable, or no candidates pass the filters, the run fails safely and preserves the previous `all.txt`.
+- If no candidates pass the filters, the run fails safely and preserves the previous `all.txt`.
 - Duplicate links are removed. Output is capped at 1,000 entries.
 - Unavailable source URLs are skipped while other sources continue.
 - Public third-party configurations are untrusted and may be unstable. Do not use them for sensitive accounts.
