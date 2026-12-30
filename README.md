@@ -17,8 +17,8 @@ SNI-GUI should import only `all.txt`. The legacy `sni-only.txt` and `full-proxy.
 - Supported transports are WS, TCP, RAW, and gRPC.
 - Credentials, source ports, transport settings, paths, host headers, fingerprints, fragments, and other query parameters are retained.
 - The server address in each output link is replaced with an independently random IPv4 selected from Cloudflare's official IPv4 CIDR ranges. Those ranges are fetched once per collection run from `https://api.cloudflare.com/client/v4/ips`; the script does not enumerate the ranges or make one API request per configuration.
-- The original port is retained in `all.txt), but SNI-GUI is expected to apply the port selected by the user when it imports/uses a configuration.
-- The original SNI is preserved in `all.txt); SNI-GUI is expected to apply the SNI selected by the user. The collector does not generate or randomize SNI.
+- The original port is retained in `all.txt`, but SNI-GUI is expected to apply the port selected by the user when it imports/uses a configuration.
+- The original SNI is preserved in `all.txt`; SNI-GUI is expected to apply the SNI selected by the user. The collector does not generate or randomize SNI.
 - If Cloudflare's official IPv4 range API is unavailable, the run fails safely and preserves the previous `all.txt`.
 - Configurations are not connection-tested. DNS resolution and IP reachability are not requirements for inclusion.
 - All countries are accepted.
