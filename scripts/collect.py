@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect TLS VLESS/Trojan links from GitHub repositories linked by NiREvil/vless."""
+"""Collect VLESS links from GitHub repositories linked by NiREvil/vless."""
 from __future__ import annotations
 import base64, ipaddress, os, re, sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -17,7 +17,7 @@ GITHUB_REPO_RE = re.compile(
     r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)",
     re.IGNORECASE,
 )
-CONFIG_RE = re.compile(r"""(?i)(?:vless|trojan)://[^\s<>"']+""")
+CONFIG_RE = re.compile(r"""(?i)vless://[^\s<>"']+""")
 DOMAIN_RE = re.compile(
     r"(?i)(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\.?$"
 )
@@ -126,24 +126,33 @@ def normalize_config(raw: str) -> str | None:
         parsed = urlsplit(raw)
         if parsed.scheme.lower() != "vless" or not parsed.hostname or not parsed.username:
             return None
-        if parsed.port != 443 or not endpoint_valid(parsed.hostname.lower()):
+        # Match the supplied working VLESS/WS/TLS profile.
+        try:
+            ipaddress.ip_address(parsed.hostname)
+        except ValueError:
+            return None
+        if parsed.port != 8443:
             return None
         pairs = parse_qsl(parsed.query, keep_blank_values=True)
         query = {}
         for key, value in pairs:
             query.setdefault(key.lower(), []).append(value)
+        if (query.get("encryption") or [""])[0].lower() != "none":
+            return None
         if (query.get("security") or [""])[0].lower() != "tls":
             return None
         if (query.get("type") or [""])[0].lower() != "ws":
             return None
-        if (query.get("fp") or [""])[0].lower() != "chrome":
+        if (query.get("fp") or [""])[0].lower() != "unsafe":
             return None
         sni = (query.get("sni") or [""])[0].strip().lower().rstrip(".")
         host_header = (query.get("host") or [""])[0].strip().lower().rstrip(".")
-        path = (query.get("path") or [""])[0]
-        if not path or not sni or not host_header:
+        path = (query.get("path") or [""])[0].strip()
+        if not sni or not host_header or sni != host_header:
             return None
-        if not (is_worker_domain(sni) or is_worker_domain(host_header)):
+        if not is_worker_domain(sni):
+            return None
+        if not path.startswith("/") or path == "/":
             return None
         return raw
     except (ValueError, UnicodeError):
