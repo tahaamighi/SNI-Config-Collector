@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collect TLS VLESS/Trojan links from GitHub repositories linked by NiREvil/vless."""
 from __future__ import annotations
-import base64, ipaddress, os, random, re, sys
+import base64, ipaddress, os, re, socket, sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 import requests
@@ -159,26 +159,36 @@ def fetch_cloudflare_ipv4_networks() -> list[ipaddress.IPv4Network]:
     return networks
 
 
-def random_cloudflare_ipv4(networks: list[ipaddress.IPv4Network]) -> str:
-    """Choose an address uniformly from Cloudflare's published IPv4 ranges."""
-    counts = [max(1, net.num_addresses - (2 if net.num_addresses > 2 else 0)) for net in networks]
-    offset = RNG.randrange(sum(counts))
-    for net, count in zip(networks, counts):
-        if offset < count:
-            first = int(net.network_address) + (1 if net.num_addresses > 2 else 0)
-            return str(ipaddress.IPv4Address(first + offset))
-        offset -= count
-    raise RuntimeError("Could not select a Cloudflare IPv4 address")
+def is_worker_domain(host: str) -> bool:
+    """Accept only native Cloudflare Workers hostnames, not unverified custom domains."""
+    host = host.rstrip(".").lower()
+    return host.endswith(".workers.dev") and host != "workers.dev" and bool(DOMAIN_RE.fullmatch(host))
 
 
-def replace_server_with_cloudflare_ipv4(link: str, networks: list[ipaddress.IPv4Network]) -> str:
-    parsed = urlsplit(link)
-    userinfo, separator, _old_host = parsed.netloc.rpartition("@")
-    prefix = userinfo + separator if separator else ""
-    port = parsed.port
-    host = random_cloudflare_ipv4(networks)
-    netloc = prefix + host + (":" + str(port) if port is not None else "")
-    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+def resolves_to_cloudflare_ipv4(
+    host: str,
+    networks: list[ipaddress.IPv4Network],
+    cache: dict[str, bool],
+) -> bool:
+    """Require every resolved IPv4 address to belong to Cloudflare's published ranges."""
+    host = host.rstrip(".").lower()
+    if host in cache:
+        return cache[host]
+    try:
+        addresses = {
+            ipaddress.IPv4Address(item[4][0])
+            for item in socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
+        }
+    except (OSError, ValueError):
+        cache[host] = False
+        return False
+    result = bool(addresses) and all(
+        any(address in network for network in networks)
+        for address in addresses
+    )
+    cache[host] = result
+    return result
+
 
 def extract_configs(content: str) -> list[str]:
     found = []
@@ -302,13 +312,10 @@ def main() -> int:
             if completed % 10 == 0 or completed == len(sources):
                 print("  Sources checked: " + str(completed) + "/" + str(len(sources)), flush=True)
 
-    ordered = sorted(all_links, key=str.casefold)
-    if not ordered:
+    candidates = sorted(all_links, key=str.casefold)
+    if not candidates:
         print("No eligible TLS VLESS/Trojan links found; existing all.txt is preserved.")
         return 2
-    if len(ordered) > MAX_CONFIGS:
-        ordered = RNG.sample(ordered, MAX_CONFIGS)
-        print("Randomly selected " + str(MAX_CONFIGS) + " configs from the collected set", flush=True)
 
     try:
         cloudflare_networks = fetch_cloudflare_ipv4_networks()
@@ -316,19 +323,32 @@ def main() -> int:
         print("Cannot fetch official Cloudflare IPv4 ranges; existing all.txt is preserved: " + str(exc), file=sys.stderr)
         return 2
 
-    # Preserve the original SNI, port, credentials and all other URI parameters.
-    # Each unique configuration receives its own randomly selected Cloudflare IPv4.
-    ordered = [
-        replace_server_with_cloudflare_ipv4(link, cloudflare_networks)
-        for link in ordered
-    ]
+    # Keep the Worker hostname as the connection address. Do not replace it with an IP.
+    # Only native workers.dev hostnames are accepted because custom-domain ownership
+    # cannot be established from DNS records alone.
+    dns_cache: dict[str, bool] = {}
+    ordered = []
+    for link in candidates:
+        host = urlsplit(link).hostname or ""
+        if not is_worker_domain(host):
+            continue
+        if resolves_to_cloudflare_ipv4(host, cloudflare_networks, dns_cache):
+            ordered.append(link)
+
+    ordered = sorted(set(ordered), key=str.casefold)
+    if not ordered:
+        print("No verified workers.dev TLS VLESS/Trojan links resolved exclusively to Cloudflare IPv4 addresses; existing all.txt is preserved.")
+        return 2
+    if len(ordered) > MAX_CONFIGS:
+        ordered = ordered[:MAX_CONFIGS]
+        print("Limited output to the first " + str(MAX_CONFIGS) + " verified Worker configs", flush=True)
     with open("all.txt.tmp", "w", encoding="utf-8", newline="\n") as output:
         output.write("\n".join(ordered) + "\n")
     os.replace("all.txt.tmp", "all.txt")
     with open("sources.txt.tmp", "w", encoding="utf-8", newline="\n") as output:
         output.write("\n".join(sorted(successful_sources, key=str.casefold)) + ("\n" if successful_sources else ""))
     os.replace("sources.txt.tmp", "sources.txt")
-    print("Completed: " + str(len(ordered)) + " unique TLS VLESS/Trojan links from " + str(len(successful_sources)) + " sources", flush=True)
+    print("Completed: " + str(len(ordered)) + " verified workers.dev TLS VLESS/Trojan links from " + str(len(successful_sources)) + " sources", flush=True)
     return 0
 
 
