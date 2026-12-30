@@ -27,7 +27,7 @@ A configuration is included only when all of the following hold:
 - A Worker hostname in SNI or Host is a structural match; it does not prove that the Worker is active, implements a particular proxy behavior, or that a connection will succeed.
 - Only configurations that pass the live HTTPS test are published. The test reflects connectivity from the GitHub Actions runner and does not guarantee availability from every network or device.
 - If no candidates pass the filters, the run fails safely and preserves the previous `all.txt`.
-- Duplicate links are removed. Output is capped at 1,000 entries.
+- Duplicate links are removed. Output is capped at 100 live-tested entries.
 - Unavailable source URLs are skipped while other sources continue.
 - Public third-party configurations are untrusted and may be unstable. Do not use them for sensitive accounts.
 
