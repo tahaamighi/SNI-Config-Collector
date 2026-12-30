@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collect TLS VLESS/Trojan links from GitHub repositories linked by NiREvil/vless."""
 from __future__ import annotations
-import base64, ipaddress, os, re, sys
+import base64, ipaddress, json, os, re, shutil, socket, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 import requests
@@ -12,7 +12,9 @@ API = "https://api.github.com"
 MAX_FILE_BYTES = 100 * 1024 * 1024
 TIMEOUT = (10, 25)
 WORKERS = 12
-MAX_CONFIGS = 1000
+MAX_CONFIGS = 100
+TEST_WORKERS = 8
+TEST_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 GITHUB_REPO_RE = re.compile(
     r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)",
     re.IGNORECASE,
@@ -231,6 +233,114 @@ def collect_repo(repo: str):
                 print("RELEASE ASSET SKIP " + label + ": " + str(exc), file=sys.stderr)
     return sorted(config_links), sorted(source_names)
 
+def xray_config(raw: str, socks_port: int) -> dict:
+    """Build a minimal Xray outbound from a validated VLESS/TLS/WS URI."""
+    parsed = urlsplit(raw)
+    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    host_header = query.get("host", "").strip()
+    server_name = query.get("sni", "").strip() or host_header
+    path = query.get("path", "").strip() or "/"
+    if not path.startswith("/"):
+        path = "/" + path
+    return {
+        "log": {"loglevel": "none"},
+        "inbounds": [{
+            "listen": "127.0.0.1",
+            "port": socks_port,
+            "protocol": "socks",
+            "settings": {"auth": "noauth", "udp": False}
+        }],
+        "outbounds": [{
+            "tag": "proxy",
+            "protocol": "vless",
+            "settings": {
+                "vnext": [{
+                    "address": parsed.hostname,
+                    "port": parsed.port or 443,
+                    "users": [{"id": parsed.username, "encryption": "none"}]
+                }]
+            },
+            "streamSettings": {
+                "network": "ws",
+                "security": "tls",
+                "tlsSettings": {
+                    "serverName": server_name,
+                    "fingerprint": query.get("fp", "chrome"),
+                    "alpn": ["http/1.1"]
+                },
+                "wsSettings": {
+                    "path": path,
+                    "headers": {"Host": host_header}
+                }
+            }
+        }]
+    }
+
+
+def is_connectable(raw: str) -> bool:
+    """Return true only if Xray can fetch the HTTPS test endpoint through this config."""
+    xray = shutil.which("xray")
+    if not xray:
+        raise RuntimeError("Xray-core executable was not found on PATH")
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            socks_port = sock.getsockname()[1]
+        config = xray_config(raw, socks_port)
+        with tempfile.TemporaryDirectory(prefix="sni-check-") as temp_dir:
+            config_path = os.path.join(temp_dir, "config.json")
+            with open(config_path, "w", encoding="utf-8") as file:
+                json.dump(config, file)
+            process = subprocess.Popen(
+                [xray, "run", "-c", config_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL
+            )
+            try:
+                time.sleep(0.7)
+                result = subprocess.run(
+                    [
+                        "curl", "--silent", "--show-error", "--fail",
+                        "--connect-timeout", "5", "--max-time", "10",
+                        "--proxy", "socks5h://127.0.0.1:" + str(socks_port),
+                        "--write-out", "\n%{http_code}", TEST_URL
+                    ],
+                    capture_output=True, text=True, timeout=13
+                )
+                if result.returncode != 0:
+                    return False
+                lines = result.stdout.strip().splitlines()
+                return bool(lines and lines[-1] == "200" and any(line.startswith("ip=") for line in lines[:-1]))
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=2)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def verify_candidates(candidates: list[str]) -> list[str]:
+    """Test candidates in small parallel batches and stop after 100 successes."""
+    if not shutil.which("xray"):
+        raise RuntimeError("Xray-core executable was not found on PATH")
+    verified = []
+    with ThreadPoolExecutor(max_workers=TEST_WORKERS) as pool:
+        for start in range(0, len(candidates), TEST_WORKERS):
+            batch = candidates[start:start + TEST_WORKERS]
+            results = list(pool.map(is_connectable, batch))
+            for raw, ok in zip(batch, results):
+                if ok:
+                    verified.append(raw)
+                    print("  Live configs: " + str(len(verified)) + "/" + str(MAX_CONFIGS), flush=True)
+                    if len(verified) >= MAX_CONFIGS:
+                        return verified
+            print("  Connection tests: " + str(min(start + len(batch), len(candidates))) + "/" + str(len(candidates)), flush=True)
+    return verified
+
+
 def xray_source_urls(markdown: str) -> list[str]:
     """Return only HTTP(S) links inside NiREvil/vless README's XRAY section."""
     lines = markdown.splitlines()
@@ -283,15 +393,18 @@ def main() -> int:
         print("No eligible TLS VLESS/Trojan links found; existing all.txt is preserved.")
         return 2
 
-    # A native Worker hostname must appear in the Host header or SNI.
-    # The connection address may be any valid IP address or hostname.
+    # Structural matches are only candidates; publish only configs that pass a real HTTPS request through Xray.
     ordered = sorted(set(candidates), key=str.casefold)
-    if not ordered:
-        print("No VLESS TLS WebSocket Worker configs matched the acceptance rules; existing all.txt is preserved.")
+    print("Structurally valid candidates: " + str(len(ordered)), flush=True)
+    try:
+        ordered = verify_candidates(ordered)
+    except RuntimeError as exc:
+        print("Connection test unavailable; existing all.txt is preserved: " + str(exc), file=sys.stderr)
         return 2
-    if len(ordered) > MAX_CONFIGS:
-        ordered = ordered[:MAX_CONFIGS]
-        print("Limited output to the first " + str(MAX_CONFIGS) + " verified Worker configs", flush=True)
+    if not ordered:
+        print("No candidate passed the live HTTPS connection test; existing all.txt is preserved.")
+        return 2
+    print("Publishing " + str(len(ordered)) + " live-tested configs (maximum " + str(MAX_CONFIGS) + ").", flush=True)
     with open("all.txt.tmp", "w", encoding="utf-8", newline="\n") as output:
         output.write("\n".join(ordered) + "\n")
     os.replace("all.txt.tmp", "all.txt")
