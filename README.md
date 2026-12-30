@@ -1,8 +1,8 @@
 # SNI Config Collector
 
-Automatically discovers complete **TLS VLESS and Trojan** share links from GitHub repositories directly linked in [NiREvil/vless — sub/ProxyIP.md](https://github.com/NiREvil/vless/blob/main/sub/ProxyIP.md).
+Automatically collects complete **TLS VLESS and Trojan** share links only from the source URLs listed in the [XRAY section of NiREvil/vless](https://github.com/NiREvil/vless#xray).
 
-The collector does not perform an independent GitHub search and does not add unrelated repositories. A linked repository is scanned only when it contains a ProxyIP reference. Unavailable or deleted repositories and branches are skipped without stopping the remaining collection.
+The collector reads that section and checks only the URLs listed there, including non-GitHub sources. It does not crawl `ProxyIP.md`, scan linked repositories, or search for additional sources. Unavailable sources are skipped while the remaining sources continue.
 
 ## Subscription
 
@@ -35,7 +35,7 @@ The collector replaces only the server address with a randomly selected IPv4 fro
 
 ## Source discovery depth
 
-Starting from `sub/ProxyIP.md`, the collector extracts only directly linked GitHub repositories. For qualifying repositories it checks all accessible branches, recursively examines repository files, and inspects text-based release assets. Repositories without ProxyIP evidence are skipped.
+Source discovery is limited to the HTTP(S) URLs present in the NiREvil/vless README's `## XRAY` section. The collector downloads those listed sources concurrently, decodes Base64 subscriptions when applicable, and extracts eligible TLS VLESS/Trojan links. No other section, repository, branch, release, or external source is discovered independently.
 
 The GitHub Actions workflow runs once every 24 hours and can also be started manually. A push to the collector script or workflow also triggers a run.
 
