@@ -17,11 +17,9 @@ https://raw.githubusercontent.com/barry-far/V2ray-config/main/Sub8.txt
 https://raw.githubusercontent.com/BlueKnightNet/blueknight_net-sub-link/refs/heads/blue-knight-net/BlueKnight.txt
 https://raw.githubusercontent.com/CidVpn/cid-vpn-config/refs/heads/main/general.txt
 https://raw.githubusercontent.com/Danialsamadi/v2go/refs/heads/main/AllConfigsSub.txt
-https://raw.githubusercontent.com/Farid-Karimi/Config-Collector/refs/heads/main/mixed_iran.txt
 https://raw.githubusercontent.com/free1zona/Keyfreetee/refs/heads/main/razlo4ka7
 https://raw.githubusercontent.com/hamedcode/port-based-v2ray-configs/main/sub/vless.txt
 https://raw.githubusercontent.com/Hidashimora/free-vpn-anti-rkn/main/configs/14.2.txt
-https://raw.githubusercontent.com/hiztin/VLESS-PO-GRIBI/main/deploy/subscriptions/1.txt
 https://raw.githubusercontent.com/iboxz/free-v2ray-collector/main/main/mix.txt
 https://raw.githubusercontent.com/itsyebekhe/PSG/refs/heads/main/subscriptions/xray/mix
 https://raw.githubusercontent.com/LalatinaHub/Mineral/refs/heads/master/result/nodes
@@ -31,7 +29,6 @@ https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions
 https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/refs/heads/main/subscriptions/v2ray/all_sub.txt
 https://raw.githubusercontent.com/mohamadfg-dev/telegram-v2ray-configs-collector/refs/heads/main/category/vless.txt
 https://raw.githubusercontent.com/ndsphonemy/proxy-sub/refs/heads/main/speed.txt
-https://raw.githubusercontent.com/Pawdroid/Free-servers/main/static/sub_en
 https://raw.githubusercontent.com/shabane/kamaji/master/hub/merged.txt
 https://raw.githubusercontent.com/SoliSpirit/v2ray-configs/refs/heads/main/Protocols/vless.txt
 https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/mixed
@@ -39,3 +36,4 @@ https://raw.githubusercontent.com/Surfboardv2ray/TGParse/main/splitted/vless
 https://raw.githubusercontent.com/V2RayRoot/V2RayConfig/refs/heads/main/Config/vless.txt
 https://raw.githubusercontent.com/youfoundamin/V2rayCollector/main/vless_iran.txt
 https://shadows-back.pages.dev/all
+https://sub.namazvpn.workers.dev
