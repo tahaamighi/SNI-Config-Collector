@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collect TLS VLESS/Trojan links from GitHub repositories linked by NiREvil/vless."""
 from __future__ import annotations
-import base64, ipaddress, os, random, re, socket, sys
+import base64, ipaddress, os, re, sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 import requests
@@ -13,7 +13,6 @@ MAX_FILE_BYTES = 100 * 1024 * 1024
 TIMEOUT = (10, 25)
 WORKERS = 12
 MAX_CONFIGS = 1000
-RNG = random.SystemRandom()
 GITHUB_REPO_RE = re.compile(
     r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)",
     re.IGNORECASE,
@@ -125,11 +124,9 @@ def normalize_config(raw: str) -> str | None:
     raw = raw.strip().rstrip("),;]}").replace("&amp;", "&")
     try:
         parsed = urlsplit(raw)
-        if parsed.scheme.lower() not in {"vless", "trojan"} or not parsed.hostname or not parsed.username:
+        if parsed.scheme.lower() != "vless" or not parsed.hostname or not parsed.username:
             return None
-        if parsed.port is not None and not 1 <= parsed.port <= 65535:
-            return None
-        if not endpoint_valid(parsed.hostname.lower()):
+        if parsed.port != 443 or not endpoint_valid(parsed.hostname.lower()):
             return None
         pairs = parse_qsl(parsed.query, keep_blank_values=True)
         query = {}
@@ -137,57 +134,26 @@ def normalize_config(raw: str) -> str | None:
             query.setdefault(key.lower(), []).append(value)
         if (query.get("security") or [""])[0].lower() != "tls":
             return None
-        if (query.get("type") or ["tcp"])[0].lower() not in SUPPORTED_TRANSPORTS:
+        if (query.get("type") or [""])[0].lower() != "ws":
+            return None
+        if (query.get("fp") or [""])[0].lower() != "chrome":
+            return None
+        sni = (query.get("sni") or [""])[0].strip().lower().rstrip(".")
+        host_header = (query.get("host") or [""])[0].strip().lower().rstrip(".")
+        path = (query.get("path") or [""])[0]
+        if not path or not sni or not host_header:
+            return None
+        if not (is_worker_domain(sni) or is_worker_domain(host_header)):
             return None
         return raw
     except (ValueError, UnicodeError):
         return None
 
 
-def fetch_cloudflare_ipv4_networks() -> list[ipaddress.IPv4Network]:
-    """Fetch Cloudflare's official IPv4 ranges once per collection run."""
-    data = request("https://api.cloudflare.com/client/v4/ips").json()
-    if not data.get("success") or not data.get("result", {}).get("ipv4_cidrs"):
-        raise RuntimeError("Cloudflare IPv4 range API returned no usable ranges")
-    networks = [
-        ipaddress.ip_network(cidr, strict=True)
-        for cidr in data["result"]["ipv4_cidrs"]
-    ]
-    networks = [net for net in networks if isinstance(net, ipaddress.IPv4Network)]
-    if not networks:
-        raise RuntimeError("Cloudflare API returned no IPv4 networks")
-    return networks
-
-
 def is_worker_domain(host: str) -> bool:
-    """Accept only native Cloudflare Workers hostnames, not unverified custom domains."""
+    """Accept native Cloudflare Workers hostnames in Host or SNI."""
     host = host.rstrip(".").lower()
     return host.endswith(".workers.dev") and host != "workers.dev" and bool(DOMAIN_RE.fullmatch(host))
-
-
-def resolves_to_cloudflare_ipv4(
-    host: str,
-    networks: list[ipaddress.IPv4Network],
-    cache: dict[str, bool],
-) -> bool:
-    """Require every resolved IPv4 address to belong to Cloudflare's published ranges."""
-    host = host.rstrip(".").lower()
-    if host in cache:
-        return cache[host]
-    try:
-        addresses = {
-            ipaddress.IPv4Address(item[4][0])
-            for item in socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
-        }
-    except (OSError, ValueError):
-        cache[host] = False
-        return False
-    result = bool(addresses) and all(
-        any(address in network for network in networks)
-        for address in addresses
-    )
-    cache[host] = result
-    return result
 
 
 def extract_configs(content: str) -> list[str]:
@@ -317,27 +283,11 @@ def main() -> int:
         print("No eligible TLS VLESS/Trojan links found; existing all.txt is preserved.")
         return 2
 
-    try:
-        cloudflare_networks = fetch_cloudflare_ipv4_networks()
-    except Exception as exc:
-        print("Cannot fetch official Cloudflare IPv4 ranges; existing all.txt is preserved: " + str(exc), file=sys.stderr)
-        return 2
-
-    # Keep the Worker hostname as the connection address. Do not replace it with an IP.
-    # Only native workers.dev hostnames are accepted because custom-domain ownership
-    # cannot be established from DNS records alone.
-    dns_cache: dict[str, bool] = {}
-    ordered = []
-    for link in candidates:
-        host = urlsplit(link).hostname or ""
-        if not is_worker_domain(host):
-            continue
-        if resolves_to_cloudflare_ipv4(host, cloudflare_networks, dns_cache):
-            ordered.append(link)
-
-    ordered = sorted(set(ordered), key=str.casefold)
+    # A native Worker hostname must appear in the Host header or SNI.
+    # The connection address may be any valid IP address or hostname.
+    ordered = sorted(set(candidates), key=str.casefold)
     if not ordered:
-        print("No verified workers.dev TLS VLESS/Trojan links resolved exclusively to Cloudflare IPv4 addresses; existing all.txt is preserved.")
+        print("No VLESS TLS WebSocket Worker configs matched the acceptance rules; existing all.txt is preserved.")
         return 2
     if len(ordered) > MAX_CONFIGS:
         ordered = ordered[:MAX_CONFIGS]
@@ -348,7 +298,7 @@ def main() -> int:
     with open("sources.txt.tmp", "w", encoding="utf-8", newline="\n") as output:
         output.write("\n".join(sorted(successful_sources, key=str.casefold)) + ("\n" if successful_sources else ""))
     os.replace("sources.txt.tmp", "sources.txt")
-    print("Completed: " + str(len(ordered)) + " verified workers.dev TLS VLESS/Trojan links from " + str(len(successful_sources)) + " sources", flush=True)
+    print("Completed: " + str(len(ordered)) + " matching VLESS TLS WebSocket Worker links from " + str(len(successful_sources)) + " sources", flush=True)
     return 0
 
 
