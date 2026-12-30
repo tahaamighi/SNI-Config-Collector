@@ -13,11 +13,6 @@ MAX_FILE_BYTES = 100 * 1024 * 1024
 TIMEOUT = (10, 25)
 WORKERS = 12
 RNG = random.SystemRandom()
-SNI_POOL = (
-    "hcaptcha.com", "www.sciencedirect.com", "auth.vercel.com",
-    "chess.com", "unpkg.com", "static.cloudflareinsights.com",
-    "www.speedtest.net",
-)
 GITHUB_REPO_RE = re.compile(
     r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)",
     re.IGNORECASE,
@@ -125,26 +120,6 @@ def endpoint_valid(host: str) -> bool:
     except ValueError:
         return bool(DOMAIN_RE.fullmatch(host))
 
-def valid_sni(value: str) -> bool:
-    if not value:
-        return False
-    try:
-        ipaddress.ip_address(value.strip("[]"))
-        return False
-    except ValueError:
-        return bool(DOMAIN_RE.fullmatch(value.strip()))
-
-def set_random_sni(link: str) -> str:
-    parsed = urlsplit(link)
-    pairs = parse_qsl(parsed.query, keep_blank_values=True)
-    indexes = [i for i, (key, _) in enumerate(pairs) if key.lower() in {"sni", "servername"}]
-    replacement = RNG.choice(SNI_POOL)
-    if indexes:
-        pairs[indexes[0]] = (pairs[indexes[0]][0], replacement)
-    else:
-        pairs.append(("sni", replacement))
-    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(pairs, doseq=True), parsed.fragment))
-
 def normalize_config(raw: str) -> str | None:
     raw = raw.strip().rstrip("),;]}").replace("&amp;", "&")
     try:
@@ -163,16 +138,46 @@ def normalize_config(raw: str) -> str | None:
             return None
         if (query.get("type") or ["tcp"])[0].lower() not in SUPPORTED_TRANSPORTS:
             return None
-        current_sni = ""
-        for key in ("sni", "servername"):
-            if query.get(key):
-                current_sni = query[key][0]
-                break
-        if not valid_sni(current_sni):
-            raw = set_random_sni(raw)
         return raw
     except (ValueError, UnicodeError):
         return None
+
+
+def fetch_cloudflare_ipv4_networks() -> list[ipaddress.IPv4Network]:
+    """Fetch Cloudflare's official IPv4 ranges once per collection run."""
+    data = request("https://api.cloudflare.com/client/v4/ips").json()
+    if not data.get("success") or not data.get("result", {}).get("ipv4_cidrs"):
+        raise RuntimeError("Cloudflare IPv4 range API returned no usable ranges")
+    networks = [
+        ipaddress.ip_network(cidr, strict=True)
+        for cidr in data["result"]["ipv4_cidrs"]
+    ]
+    networks = [net for net in networks if isinstance(net, ipaddress.IPv4Network)]
+    if not networks:
+        raise RuntimeError("Cloudflare API returned no IPv4 networks")
+    return networks
+
+
+def random_cloudflare_ipv4(networks: list[ipaddress.IPv4Network]) -> str:
+    """Choose an address uniformly from Cloudflare's published IPv4 ranges."""
+    counts = [max(1, net.num_addresses - (2 if net.num_addresses > 2 else 0)) for net in networks]
+    offset = RNG.randrange(sum(counts))
+    for net, count in zip(networks, counts):
+        if offset < count:
+            first = int(net.network_address) + (1 if net.num_addresses > 2 else 0)
+            return str(ipaddress.IPv4Address(first + offset))
+        offset -= count
+    raise RuntimeError("Could not select a Cloudflare IPv4 address")
+
+
+def replace_server_with_cloudflare_ipv4(link: str, networks: list[ipaddress.IPv4Network]) -> str:
+    parsed = urlsplit(link)
+    userinfo, separator, _old_host = parsed.netloc.rpartition("@")
+    prefix = userinfo + separator if separator else ""
+    port = parsed.port
+    host = random_cloudflare_ipv4(networks)
+    netloc = prefix + host + (":" + str(port) if port is not None else "")
+    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
 
 def extract_configs(content: str) -> list[str]:
     found = []
@@ -290,6 +295,19 @@ def main() -> int:
     if not ordered:
         print("No eligible TLS VLESS/Trojan links found; existing all.txt is preserved.")
         return 2
+    try:
+        cloudflare_networks = fetch_cloudflare_ipv4_networks()
+    except Exception as exc:
+        print("Cannot fetch official Cloudflare IPv4 ranges; existing all.txt is preserved: " + str(exc), file=sys.stderr)
+        return 2
+    # SNI and port are intentionally left for SNI-GUI to set. Each unique
+    # configuration receives an independently selected Cloudflare IPv4;
+    # every other URI component, including credentials and query parameters,
+    # is retained exactly.
+    ordered = [
+        replace_server_with_cloudflare_ipv4(link, cloudflare_networks)
+        for link in ordered
+    ]
     with open("all.txt.tmp", "w", encoding="utf-8", newline="\n") as output:
         output.write("\n".join(ordered) + "\n")
     os.replace("all.txt.tmp", "all.txt")
