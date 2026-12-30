@@ -1,336 +1,268 @@
 #!/usr/bin/env python3
-"""Collect TLS VLESS/Trojan links referenced only by NiREvil/vless."""
+"""Collect TLS VLESS/Trojan links from GitHub repositories linked by NiREvil/vless."""
 from __future__ import annotations
-
-import base64
-import ipaddress
-import json
-import random
-import re
-import socket
-import sys
+import ipaddress, os, random, re, sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
-
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 import requests
 
-REPO = "NiREvil/vless"
-BRANCHES = ("main", "master")
-MAX_REPO_FILES = 500
-MAX_FILE_BYTES = 1_000_000
-MAX_SOURCE_BYTES = 2_000_000
-MAX_REDIRECTS = 4
-TIMEOUT = (7, 12)
-MAX_PER_FILE = 100
-MIN_ALL = 3
-WORKERS = 16
+ROOT_REPO = "NiREvil/vless"
+INDEX_PATH = "sub/ProxyIP.md"
+API = "https://api.github.com"
+MAX_FILE_BYTES = 4 * 1024 * 1024
+TIMEOUT = (10, 25)
+WORKERS = 12
 RNG = random.SystemRandom()
+SNI_POOL = (
+    "hcaptcha.com", "www.sciencedirect.com", "auth.vercel.com",
+    "chess.com", "unpkg.com", "static.cloudflareinsights.com",
+    "www.speedtest.net",
+)
+GITHUB_REPO_RE = re.compile(
+    r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)",
+    re.IGNORECASE,
+)
+CONFIG_RE = re.compile(r"""(?i)(?:vless|trojan)://[^\s<>"']+""")
+DOMAIN_RE = re.compile(
+    r"(?i)(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\.?$"
+)
+SUPPORTED_TRANSPORTS = {"tcp", "raw", "ws", "grpc"}
+TOKEN = os.environ.get("GITHUB_TOKEN", "")
+HEADERS = {"Accept": "application/vnd.github+json", "User-Agent": "SNI-Config-Collector/3.0"}
+if TOKEN:
+    HEADERS["Authorization"] = "Bearer " + TOKEN
 
-URL_RE = re.compile(r'https?://[^\s<>"\']+', re.I)
-SCHEME_RE = re.compile(r"(?i)(?:vless|trojan)://")
-CONFIG_RE = re.compile(r"(?i)(?:vless|trojan)://[^\s]+")
-ALLOWED_EXT = (".md", ".txt", ".json", ".yaml", ".yml", ".js", ".ts",
-               ".html", ".conf", ".list", ".toml")
-SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "SNI-Config-Collector/2.0"})
+def request(url: str, api: bool = False):
+    response = requests.get(url, headers=HEADERS if api else {"User-Agent": "SNI-Config-Collector/3.0"}, timeout=TIMEOUT)
+    response.raise_for_status()
+    return response
 
+def api_json(url: str):
+    return request(url, True).json()
 
-def is_public_ip(value: str) -> bool:
+def text_response(url: str, limit: int = MAX_FILE_BYTES) -> str:
+    data = request(url).content
+    if len(data) > limit or b"\x00" in data[:4096]:
+        return ""
+    return data.decode("utf-8-sig", errors="ignore")
+
+def github_repositories(markdown: str) -> list[str]:
+    found = {ROOT_REPO}
+    for owner, name in GITHUB_REPO_RE.findall(markdown):
+        name = name.removesuffix(".git")
+        if owner.lower() != "user-attachments":
+            found.add(owner + "/" + name)
+    return sorted(found, key=str.casefold)
+
+def list_branches(repo: str) -> list[str]:
+    result, page = [], 1
+    while True:
+        items = api_json(API + "/repos/" + repo + "/branches?per_page=100&page=" + str(page))
+        if not isinstance(items, list) or not items:
+            break
+        result.extend(x["name"] for x in items if x.get("name"))
+        if len(items) < 100:
+            break
+        page += 1
+    return list(dict.fromkeys(result))
+
+def tree_entries(repo: str, branch: str) -> list[dict]:
+    from urllib.parse import quote as urlquote
+    ref = urlquote(branch, safe="")
+    data = api_json(API + "/repos/" + repo + "/git/trees/" + ref + "?recursive=1")
+    entries = data.get("tree", [])
+    if not data.get("truncated"):
+        return [x for x in entries if x.get("type") == "blob"]
+    output = []
+    def walk(path: str):
+        suffix = "/" + quote(path, safe="/") if path else ""
+        items = api_json(API + "/repos/" + repo + "/contents" + suffix + "?ref=" + ref)
+        if not isinstance(items, list):
+            return
+        for item in items:
+            if item.get("type") == "dir":
+                walk(item["path"])
+            elif item.get("type") == "file":
+                output.append({"path": item["path"], "type": "blob", "size": item.get("size", 0)})
+    walk("")
+    return output
+
+def branch_file_url(repo: str, branch: str, path: str) -> str:
+    encoded = "/".join(quote(part, safe="") for part in path.split("/"))
+    return "https://raw.githubusercontent.com/" + repo + "/" + quote(branch, safe="") + "/" + encoded
+
+def release_assets(repo: str) -> list[tuple[str, str]]:
+    assets, page = [], 1
+    while True:
+        releases = api_json(API + "/repos/" + repo + "/releases?per_page=100&page=" + str(page))
+        if not isinstance(releases, list) or not releases:
+            break
+        for release in releases:
+            tag = release.get("tag_name", "release")
+            for asset in release.get("assets", []):
+                url, size, name = asset.get("browser_download_url", ""), asset.get("size", 0), asset.get("name", "")
+                if url.startswith("https://github.com/") and 0 < size <= MAX_FILE_BYTES:
+                    assets.append((repo + "/release/" + tag + "/" + name, url))
+        if len(releases) < 100:
+            break
+        page += 1
+    return assets
+
+def is_proxyip_repository(repo: str, branch_files: list[tuple[str, str, int]]) -> bool:
+    if repo.lower() == ROOT_REPO.lower() or any("proxyip" in path.lower() for _, path, _ in branch_files):
+        return True
+    candidates = [(branch, path) for branch, path, size in branch_files if 0 < size <= MAX_FILE_BYTES]
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        futures = {pool.submit(text_response, branch_file_url(repo, branch, path)): (branch, path) for branch, path in candidates}
+        for future in as_completed(futures):
+            try:
+                if re.search(r"proxy[\s_-]?ip", future.result(), re.IGNORECASE):
+                    return True
+            except Exception:
+                continue
+    return False
+
+def endpoint_valid(host: str) -> bool:
     try:
-        return ipaddress.ip_address(value).is_global
+        ipaddress.ip_address(host)
+        return True
     except ValueError:
-        return False
-
-
-def safe_url(url: str) -> bool:
-    try:
-        p = urlsplit(url)
-        if p.scheme.lower() != "https" or not p.hostname or p.username or p.password:
-            return False
-        host = p.hostname.lower()
-        if host in {"localhost", "metadata.google.internal"} or host.endswith(".local"):
-            return False
-        try:
-            ipaddress.ip_address(host)
-            return is_public_ip(host)
-        except ValueError:
-            infos = socket.getaddrinfo(host, p.port or 443, type=socket.SOCK_STREAM)
-            return bool(infos) and all(is_public_ip(x[4][0]) for x in infos)
-    except (ValueError, OSError):
-        return False
-
-
-def get_bytes(url: str, limit: int) -> bytes:
-    current = url
-    for _ in range(MAX_REDIRECTS + 1):
-        if not safe_url(current):
-            raise ValueError("blocked URL or redirect")
-        response = SESSION.get(current, timeout=TIMEOUT, stream=True, allow_redirects=False)
-        if response.is_redirect:
-            target = response.headers.get("Location")
-            response.close()
-            if not target:
-                raise ValueError("redirect without location")
-            from urllib.parse import urljoin
-            current = urljoin(current, target)
-            continue
-        response.raise_for_status()
-        chunks, total = [], 0
-        for chunk in response.iter_content(65536):
-            total += len(chunk)
-            if total > limit:
-                response.close()
-                raise ValueError("response too large")
-            chunks.append(chunk)
-        response.close()
-        return b"".join(chunks)
-    raise ValueError("too many redirects")
-
-
-def decode_text(data: bytes) -> str:
-    text = data.decode("utf-8-sig", errors="ignore")
-    compact = re.sub(r"\s+", "", text)
-    if len(compact) >= 24 and re.fullmatch(r"[A-Za-z0-9_+/=-]+", compact):
-        try:
-            raw = base64.b64decode(compact + "=" * (-len(compact) % 4),
-                                   altchars=b"-_", validate=False)
-            decoded = raw.decode("utf-8", errors="ignore")
-            if SCHEME_RE.search(decoded):
-                return decoded
-        except Exception:
-            pass
-    return text
-
-
-def source_files():
-    """Discover text/config files stored inside NiREvil/vless itself."""
-    for branch in BRANCHES:
-        api = f"https://api.github.com/repos/{REPO}/git/trees/{branch}?recursive=1"
-        try:
-            tree = json.loads(get_bytes(api, 8_000_000))
-            paths = [
-                x["path"] for x in tree.get("tree", [])
-                if x.get("type") == "blob"
-                and 0 < x.get("size", 0) <= MAX_FILE_BYTES
-                and x["path"].lower().endswith(ALLOWED_EXT)
-            ]
-            if not paths:
-                raise RuntimeError("No eligible text/config files found")
-            selected = [(branch, path) for path in paths[:MAX_REPO_FILES]]
-            print(f"Discovered {len(selected)} in-repository files from {REPO}")
-            return selected
-        except Exception as exc:
-            print(f"Tree lookup {branch} failed: {exc}", file=sys.stderr)
-    raise RuntimeError("Could not read NiREvil/vless repository tree")
-
-
-def extract_lines(text: str):
-    found = []
-    for match in CONFIG_RE.finditer(text):
-        item = match.group(0).strip().rstrip("),;]}\"'").strip()
-        if item and item not in found:
-            found.append(item)
-    return found
+        return bool(DOMAIN_RE.fullmatch(host))
 
 def valid_sni(value: str) -> bool:
-    if not value or len(value) > 253:
+    if not value:
         return False
     try:
-        ipaddress.ip_address(value)
+        ipaddress.ip_address(value.strip("[]"))
         return False
     except ValueError:
-        pass
-    return bool(re.fullmatch(
-        r"(?i)(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}",
-        value.rstrip(".")))
+        return bool(DOMAIN_RE.fullmatch(value.strip()))
 
+def set_random_sni(link: str) -> str:
+    parsed = urlsplit(link)
+    pairs = parse_qsl(parsed.query, keep_blank_values=True)
+    indexes = [i for i, (key, _) in enumerate(pairs) if key.lower() in {"sni", "servername"}]
+    replacement = RNG.choice(SNI_POOL)
+    if indexes:
+        pairs[indexes[0]] = (pairs[indexes[0]][0], replacement)
+    else:
+        pairs.append(("sni", replacement))
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(pairs, doseq=True), parsed.fragment))
 
-def parse_config(link: str):
+def normalize_config(raw: str) -> str | None:
+    raw = raw.strip().rstrip("),;]}").replace("&amp;", "&")
     try:
-        u = urlsplit(link.strip())
-        proto = u.scheme.lower()
-        if proto not in ("vless", "trojan") or not u.hostname or not u.username:
+        parsed = urlsplit(raw)
+        if parsed.scheme.lower() not in {"vless", "trojan"} or not parsed.hostname or not parsed.username:
             return None
-        port = u.port or 443
-        if not 1 <= port <= 65535:
+        if parsed.port is not None and not 1 <= parsed.port <= 65535:
             return None
-        q = parse_qs(u.query, keep_blank_values=True)
-        get = lambda key, default="": (q.get(key) or [default])[0]
-        if get("security").lower() != "tls":
+        if not endpoint_valid(parsed.hostname.lower()):
             return None
-        transport = get("type", "tcp").lower()
-        if transport not in ("ws", "tcp", "raw", "grpc"):
+        pairs = parse_qsl(parsed.query, keep_blank_values=True)
+        query = {}
+        for key, value in pairs:
+            query.setdefault(key.lower(), []).append(value)
+        if (query.get("security") or [""])[0].lower() != "tls":
             return None
-        host = u.hostname.lower()
-        sni = (get("sni") or get("servername") or get("host") or
-               (host if not re.fullmatch(r"\d+(?:\.\d+){3}", host) else ""))
-        if not valid_sni(sni):
+        if (query.get("type") or ["tcp"])[0].lower() not in SUPPORTED_TRANSPORTS:
             return None
-        if proto == "vless" and not re.fullmatch(
-            r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
-            u.username
-        ):
-            return None
-        try:
-            ip = ipaddress.ip_address(host)
-            if not ip.is_global:
-                return None
-        except ValueError:
-            if not re.fullmatch(
-                r"(?i)(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}",
-                host
-            ):
-                return None
-        return {"link": link.strip(), "host": host, "port": port,
-                "proto": proto, "sni": sni, "transport": transport}
+        current_sni = ""
+        for key in ("sni", "servername"):
+            if query.get(key):
+                current_sni = query[key][0]
+                break
+        if not valid_sni(current_sni):
+            raw = set_random_sni(raw)
+        return raw
     except (ValueError, UnicodeError):
         return None
 
+def extract_configs(content: str) -> list[str]:
+    found = []
+    for match in CONFIG_RE.finditer(content):
+        link = normalize_config(match.group(0))
+        if link and link not in found:
+            found.append(link)
+    return found
 
-def resolve_ipv4(host: str):
+def collect_repo(repo: str):
     try:
-        ip = ipaddress.ip_address(host)
-        return [host] if ip.version == 4 and ip.is_global else []
-    except ValueError:
-        pass
-    try:
-        values = sorted({x[4][0] for x in socket.getaddrinfo(
-            host, None, family=socket.AF_INET, type=socket.SOCK_STREAM)
-            if is_public_ip(x[4][0])})
-        return values[:3]
-    except OSError:
-        return []
-
-
-def replace_host(link: str, new_host: str) -> str:
-    u = urlsplit(link)
-    userinfo = u.netloc.rsplit("@", 1)[0] + "@"
-    netloc = userinfo + (f"[{new_host}]" if ":" in new_host else new_host)
-    if u.port:
-        netloc += f":{u.port}"
-    return urlunsplit((u.scheme, netloc, u.path, u.query, u.fragment))
-
-
-def canonical(link: str):
-    u = urlsplit(link)
-    q = parse_qs(u.query, keep_blank_values=True)
-    query = tuple(sorted((k.lower(), tuple(v)) for k, v in q.items()))
-    return (u.scheme.lower(), u.username, u.hostname.lower() if u.hostname else "",
-            u.port or 443, query, u.fragment)
-
-
-def make_variants(item):
-    original = item["link"]
-    links = [original]
-    ips = resolve_ipv4(item["host"])
-    for ip in ips:
-        if ip != item["host"]:
-            links.append(replace_host(original, ip))
-    return list(dict.fromkeys(links)), ips
-
-
-def fetch_source(source):
-    branch, path = source
-    encoded_path = "/".join(quote(part, safe="") for part in path.split("/"))
-    url = f"https://raw.githubusercontent.com/{REPO}/{branch}/{encoded_path}"
-    label = f"{REPO}/{branch}/{path}"
-    try:
-        content = decode_text(get_bytes(url, MAX_SOURCE_BYTES))
-        return label, extract_lines(content)
+        branches = list_branches(repo)
+        if not branches:
+            print("SKIP " + repo + ": no accessible branches", file=sys.stderr)
+            return [], []
     except Exception as exc:
-        print(f"Source failed: {label} ({exc})", file=sys.stderr)
-        return label, []
-
-
-def quality(item, has_ip):
-    return (4 if item["sni"] else 0) + \
-           (2 if item["transport"] in ("ws", "grpc") else 1) + \
-           (2 if has_ip else 0) + (1 if item["host"] != item["sni"] else 0)
-
-
-def select_diverse(items, limit):
-    tiers = {}
-    for entry in items:
-        tiers.setdefault(entry[0], []).append(entry)
-    selected = []
-    for score in sorted(tiers, reverse=True):
-        tier = tiers[score]
-        RNG.shuffle(tier)
-        selected.extend(tier)
-        if len(selected) >= limit:
-            break
-    return selected[:limit]
-
-
-def number_configs(links):
-    """Replace display names (URI fragments) with simple sequential numbers."""
-    numbered = []
-    for index, link in enumerate(dict.fromkeys(links), start=1):
-        u = urlsplit(link)
-        numbered.append(urlunsplit((u.scheme, u.netloc, u.path, u.query, str(index))))
-    return numbered
-
-
-def write_if_any(path, links, minimum=1):
-    unique = list(dict.fromkeys(links))
-    if len(unique) < minimum:
-        print(f"{path}: only {len(unique)} candidate(s); keeping previous file.")
-        return False
-    numbered = number_configs(unique)
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(numbered) + ("\n" if numbered else ""))
-    print(f"{path}: saved {len(numbered)} links")
-    return True
-
-
-def main():
-    sources = source_files()
-    print(f"Scanning {len(sources)} files stored in {REPO}")
-    all_raw, good_sources = set(), []
+        print("SKIP " + repo + ": " + str(exc), file=sys.stderr)
+        return [], []
+    branch_files = []
+    for branch in branches:
+        try:
+            for entry in tree_entries(repo, branch):
+                size, path = entry.get("size", 0) or 0, entry.get("path", "")
+                if path and size <= MAX_FILE_BYTES:
+                    branch_files.append((branch, path, size))
+        except Exception as exc:
+            print("SKIP branch " + repo + "@" + branch + ": " + str(exc), file=sys.stderr)
+    if not branch_files or not is_proxyip_repository(repo, branch_files):
+        print("SKIP " + repo + ": no ProxyIP evidence")
+        return [], []
+    print("SCAN " + repo + ": " + str(len(branches)) + " branches, " + str(len(branch_files)) + " files")
+    source_names, config_links, jobs = [], set(), []
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futures = [pool.submit(fetch_source, source) for source in sources]
-        for future in as_completed(futures):
-            url, links = future.result()
-            if links:
-                good_sources.append(url)
-                all_raw.update(links)
+        for branch, path, _ in branch_files:
+            jobs.append((repo + "@" + branch + "/" + path, pool.submit(text_response, branch_file_url(repo, branch, path))))
+        for label, future in jobs:
+            try:
+                content = future.result()
+                if content:
+                    source_names.append(label)
+                    config_links.update(extract_configs(content))
+            except Exception as exc:
+                print("FILE SKIP " + label + ": " + str(exc), file=sys.stderr)
+    try:
+        assets = release_assets(repo)
+    except Exception as exc:
+        assets = []
+        print("RELEASE LIST SKIP " + repo + ": " + str(exc), file=sys.stderr)
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        jobs = [(label, pool.submit(text_response, url)) for label, url in assets]
+        for label, future in jobs:
+            try:
+                content = future.result()
+                if content:
+                    source_names.append(label)
+                    config_links.update(extract_configs(content))
+            except Exception as exc:
+                print("RELEASE ASSET SKIP " + label + ": " + str(exc), file=sys.stderr)
+    return sorted(config_links), sorted(source_names)
 
-    parsed = {}
-    for link in all_raw:
-        item = parse_config(link)
-        if item:
-            parsed.setdefault(canonical(link), item)
-    print(f"Found {len(parsed)} unique TLS VLESS/Trojan candidates")
-
-    full_entries, sni_entries = [], []
-    for item in parsed.values():
-        variants, ips = make_variants(item)
-        score = quality(item, bool(ips))
-        for link in variants:
-            full_entries.append((score, link))
-        for ip in ips:
-            sni_entries.append((score, replace_host(item["link"], ip)))
-
-    full_selected = select_diverse(full_entries, MAX_PER_FILE)
-    sni_selected = select_diverse(sni_entries, MAX_PER_FILE)
-    full_links = list(dict.fromkeys(x[1] for x in full_selected))
-    sni_links = list(dict.fromkeys(x[1] for x in sni_selected))
-
-    combined_unique = {}
-    for score, link in full_selected + sni_selected:
-        combined_unique.setdefault(link, score)
-    combined = select_diverse(
-        [(score, link) for link, score in combined_unique.items()], MAX_PER_FILE)
-    all_links = list(dict.fromkeys(x[1] for x in combined))
-
-    write_if_any("all.txt", all_links, MIN_ALL)
-    write_if_any("sni-only.txt", sni_links, 1)
-    write_if_any("full-proxy.txt", full_links, 1)
-    with open("sources.txt", "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(sorted(good_sources)) + ("\n" if good_sources else ""))
-    print(f"Done: all={len(all_links)}, sni-only={len(sni_links)}, full-proxy={len(full_links)}")
-    return 0 if all_links or sni_links or full_links else 2
-
+def main() -> int:
+    index_url = "https://raw.githubusercontent.com/" + ROOT_REPO + "/main/" + INDEX_PATH
+    try:
+        index = text_response(index_url, 2 * 1024 * 1024)
+    except Exception as exc:
+        print("Cannot read NiREvil ProxyIP index: " + str(exc), file=sys.stderr)
+        return 2
+    repositories = github_repositories(index)
+    print("GitHub repositories linked by ProxyIP.md: " + str(len(repositories)))
+    all_links, all_sources = set(), set()
+    for repo in repositories:
+        links, sources = collect_repo(repo)
+        all_links.update(links)
+        all_sources.update(sources)
+    ordered = sorted(all_links, key=str.casefold)
+    if not ordered:
+        print("No eligible TLS VLESS/Trojan links found; existing all.txt is preserved.")
+        return 2
+    with open("all.txt.tmp", "w", encoding="utf-8", newline="\n") as output:
+        output.write("\n".join(ordered) + "\n")
+    os.replace("all.txt.tmp", "all.txt")
+    with open("sources.txt.tmp", "w", encoding="utf-8", newline="\n") as output:
+        output.write("\n".join(sorted(all_sources)) + ("\n" if all_sources else ""))
+    os.replace("sources.txt.tmp", "sources.txt")
+    print("Completed: " + str(len(ordered)) + " unique TLS VLESS/Trojan links")
+    return 0
 
 if __name__ == "__main__":
     raise SystemExit(main())
