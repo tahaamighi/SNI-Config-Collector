@@ -9,7 +9,7 @@ import requests
 ROOT_REPO = "NiREvil/vless"
 INDEX_PATH = "sub/ProxyIP.md"
 API = "https://api.github.com"
-MAX_FILE_BYTES = 4 * 1024 * 1024
+MAX_FILE_BYTES = 100 * 1024 * 1024
 TIMEOUT = (10, 25)
 WORKERS = 12
 RNG = random.SystemRandom()
