@@ -9,17 +9,16 @@ Collects VLESS TLS WebSocket share links from the source URLs listed in the [XRA
 
 ## Acceptance rules
 
-A configuration is included only when all of the following hold:
+A configuration is included only when all of the following hold. These rules follow the shape of the working example supplied for this project:
 
-- It is a VLESS URI.
-- It uses explicit `security=tls`.
-- It uses WebSocket transport: `type=ws`.
-- Its port is `443`.
-- It includes non-empty `sni`, `host`, and `path` parameters.
-- Its TLS fingerprint is `fp=chrome`.
-- At least one of the `sni` or `host` values is a native `*.workers.dev` hostname.
-- Its connection address is a valid IP address or hostname. The address does not need to belong to Cloudflare; the original address is preserved.
-
+- It is a VLESS URI (other protocols are ignored).
+- The connection address is an IP address, not a hostname.
+- The port is `8443`.
+- It uses `encryption=none`, `security=tls`, and `type=ws`.
+- Its TLS fingerprint is `fp=unsafe`.
+- Both `sni` and WebSocket `host` are present, identical, and use a native `*.workers.dev` hostname.
+- The WebSocket `path` is non-empty and is not just `/`.
+- Original accepted URI parameters are preserved; the collector does not rewrite UUIDs, addresses, SNI, Host, or paths.
 ## Important limitations
 
 - Only native `workers.dev` hostnames are recognized as Worker domains. Custom domains are not accepted because their association with a Cloudflare Worker cannot be established reliably from the URI alone.
