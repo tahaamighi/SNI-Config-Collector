@@ -118,20 +118,6 @@ def release_assets(repo: str) -> list[tuple[str, str]]:
         page += 1
     return assets
 
-def is_proxyip_repository(repo: str, branch_files: list[tuple[str, str, int]]) -> bool:
-    if repo.lower() == ROOT_REPO.lower() or any("proxyip" in path.lower() for _, path, _ in branch_files):
-        return True
-    candidates = [(branch, path) for branch, path, size in branch_files if 0 < size <= MAX_FILE_BYTES]
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futures = {pool.submit(text_response, branch_file_url(repo, branch, path)): (branch, path) for branch, path in candidates}
-        for future in as_completed(futures):
-            try:
-                if re.search(r"proxy[\s_-]?ip", future.result(), re.IGNORECASE):
-                    return True
-            except Exception:
-                continue
-    return False
-
 def endpoint_valid(host: str) -> bool:
     try:
         ipaddress.ip_address(host)
@@ -214,22 +200,38 @@ def collect_repo(repo: str):
                     branch_files.append((branch, path, size))
         except Exception as exc:
             print("SKIP branch " + repo + "@" + branch + ": " + str(exc), file=sys.stderr)
-    if not branch_files or not is_proxyip_repository(repo, branch_files):
-        print("SKIP " + repo + ": no ProxyIP evidence")
+    if not branch_files:
+        print("SKIP " + repo + ": no accessible files", flush=True)
         return [], []
-    print("SCAN " + repo + ": " + str(len(branches)) + " branches, " + str(len(branch_files)) + " files")
+    print("SCAN " + repo + ": " + str(len(branches)) + " branches, " + str(len(branch_files)) + " files", flush=True)
     source_names, config_links, jobs = [], set(), []
+    proxyip_evidence = any("proxyip" in path.lower() for _, path, _ in branch_files)
+    scanned = 0
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        for branch, path, _ in branch_files:
-            jobs.append((repo + "@" + branch + "/" + path, pool.submit(text_response, branch_file_url(repo, branch, path))))
-        for label, future in jobs:
+        future_map = {
+            pool.submit(text_response, branch_file_url(repo, branch, path)): (branch, path)
+            for branch, path, _ in branch_files
+        }
+        for future in as_completed(future_map):
+            branch, path = future_map[future]
+            label = repo + "@" + branch + "/" + path
             try:
                 content = future.result()
+                scanned += 1
                 if content:
-                    source_names.append(label)
-                    config_links.update(extract_configs(content))
+                    if re.search(r"proxy[\s_-]?ip", content, re.IGNORECASE):
+                        proxyip_evidence = True
+                    found = extract_configs(content)
+                    if found:
+                        config_links.update(found)
+                        source_names.append(label)
+                if scanned % 25 == 0 or scanned == len(branch_files):
+                    print("  " + repo + ": " + str(scanned) + "/" + str(len(branch_files)) + " files checked", flush=True)
             except Exception as exc:
-                print("FILE SKIP " + label + ": " + str(exc), file=sys.stderr)
+                print("FILE SKIP " + label + ": " + str(exc), file=sys.stderr, flush=True)
+    if not proxyip_evidence:
+        print("SKIP " + repo + ": no ProxyIP evidence", flush=True)
+        return [], []
     try:
         assets = release_assets(repo)
     except Exception as exc:
@@ -278,7 +280,7 @@ def main() -> int:
     except Exception as exc:
         print("Linked-page discovery warning: " + str(exc), file=sys.stderr)
     repositories = sorted(repositories, key=str.casefold)
-    print("GitHub repositories linked throughout NiREvil/vless ProxyIP section: " + str(len(repositories)))
+    print("GitHub repositories linked throughout NiREvil/vless ProxyIP section: " + str(len(repositories)), flush=True)
     all_links, all_sources = set(), set()
     for repo in repositories:
         links, sources = collect_repo(repo)
@@ -294,7 +296,7 @@ def main() -> int:
     with open("sources.txt.tmp", "w", encoding="utf-8", newline="\n") as output:
         output.write("\n".join(sorted(all_sources)) + ("\n" if all_sources else ""))
     os.replace("sources.txt.tmp", "sources.txt")
-    print("Completed: " + str(len(ordered)) + " unique TLS VLESS/Trojan links")
+    print("Completed: " + str(len(ordered)) + " unique TLS VLESS/Trojan links", flush=True)
     return 0
 
 if __name__ == "__main__":
