@@ -2,6 +2,8 @@ name: Update Worker-domain configs
 
 on:
   push:
+    branches:
+      - main
     paths:
       - "scripts/collect.py"
       - ".github/workflows/update.yml"
@@ -30,6 +32,8 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: python -m pip install --disable-pip-version-check requests
+      - name: Validate collector syntax
+        run: python -m py_compile scripts/collect.py
       - name: Install Xray-core
         run: |
           curl -fsSL https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip -o "$RUNNER_TEMP/xray.zip"
