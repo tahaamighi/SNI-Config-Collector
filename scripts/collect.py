@@ -254,8 +254,31 @@ def main() -> int:
     except Exception as exc:
         print("Cannot read NiREvil ProxyIP index: " + str(exc), file=sys.stderr)
         return 2
-    repositories = github_repositories(index)
-    print("GitHub repositories linked by ProxyIP.md: " + str(len(repositories)))
+    # Crawl the complete ProxyIP.md section and every Markdown page in the
+    # NiREvil/vless repository. This includes linked daily lists, country
+    # indexes, tool pages, and GitHub repositories referenced anywhere in them.
+    repositories = set(github_repositories(index))
+    try:
+        root_branches = list_branches(ROOT_REPO)
+        markdown_jobs = []
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            for branch in root_branches:
+                for entry in tree_entries(ROOT_REPO, branch):
+                    path = entry.get("path", "")
+                    size = entry.get("size", 0) or 0
+                    if path.lower().endswith((".md", ".markdown")) and 0 < size <= MAX_FILE_BYTES:
+                        markdown_jobs.append(pool.submit(
+                            text_response, branch_file_url(ROOT_REPO, branch, path)
+                        ))
+            for future in as_completed(markdown_jobs):
+                try:
+                    repositories.update(github_repositories(future.result()))
+                except Exception:
+                    continue
+    except Exception as exc:
+        print("Linked-page discovery warning: " + str(exc), file=sys.stderr)
+    repositories = sorted(repositories, key=str.casefold)
+    print("GitHub repositories linked throughout NiREvil/vless ProxyIP section: " + str(len(repositories)))
     all_links, all_sources = set(), set()
     for repo in repositories:
         links, sources = collect_repo(repo)
