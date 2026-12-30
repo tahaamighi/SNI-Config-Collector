@@ -12,6 +12,7 @@ API = "https://api.github.com"
 MAX_FILE_BYTES = 100 * 1024 * 1024
 TIMEOUT = (10, 25)
 WORKERS = 12
+MAX_CONFIGS = 1000
 RNG = random.SystemRandom()
 GITHUB_REPO_RE = re.compile(
     r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)",
@@ -305,6 +306,10 @@ def main() -> int:
     if not ordered:
         print("No eligible TLS VLESS/Trojan links found; existing all.txt is preserved.")
         return 2
+    if len(ordered) > MAX_CONFIGS:
+        ordered = RNG.sample(ordered, MAX_CONFIGS)
+        print("Randomly selected " + str(MAX_CONFIGS) + " configs from the collected set", flush=True)
+
     try:
         cloudflare_networks = fetch_cloudflare_ipv4_networks()
     except Exception as exc:
