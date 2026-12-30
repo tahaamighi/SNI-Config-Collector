@@ -1,27 +1,50 @@
 # SNI Config Collector
 
-Automatically collects only **TLS VLESS and Trojan** share links discovered from files and subscription URLs referenced by [NiREvil/vless](https://github.com/NiREvil/vless). It does not use a separate list of unrelated repositories or hard-coded third-party sources.
+Automatically discovers complete **TLS VLESS and Trojan** share links from GitHub repositories directly linked in [NiREvil/vless — sub/ProxyIP.md](https://github.com/NiREvil/vless/blob/main/sub/ProxyIP.md).
 
-## Raw subscriptions
+The collector does not perform an independent GitHub search and does not add unrelated repositories. A linked repository is scanned only when it contains a ProxyIP reference. Unavailable or deleted repositories and branches are skipped without stopping the remaining collection.
 
-- [all.txt](https://raw.githubusercontent.com/tahaamighi/SNI-Config-Collector/main/all.txt) — combined list, maximum 100 links.
-- [sni-only.txt](https://raw.githubusercontent.com/tahaamighi/SNI-Config-Collector/main/sni-only.txt) — links using public IPv4 endpoints, suitable for the app's SNI-only TCP engine when used with an active Fake SNI profile.
-- [full-proxy.txt](https://raw.githubusercontent.com/tahaamighi/SNI-Config-Collector/main/full-proxy.txt) — TLS VLESS/Trojan links for Xray Full proxy; domain endpoints and resolved-IP variants may be included.
-- [sources.txt](https://raw.githubusercontent.com/tahaamighi/SNI-Config-Collector/main/sources.txt) — source subscription URLs discovered in NiREvil/vless.
+## Subscription
 
-All subscription files contain raw share links only. Supported protocols are VLESS and Trojan; supported transports are WS, TCP, RAW (normalized by SNI-GUI to TCP), and gRPC. Reality, non-TLS, VMess, Shadowsocks, Hysteria, TUIC, and other protocols are excluded.
+- **[all.txt](https://raw.githubusercontent.com/tahaamighi/SNI-Config-Collector/main/all.txt)** — the single combined subscription intended for SNI-GUI.
+- [sources.txt](https://raw.githubusercontent.com/tahaamighi/SNI-Config-Collector/main/sources.txt) — scanned repository/branch/file and release-asset references for diagnostics.
 
-## Filtering and update policy
+SNI-GUI should import only `all.txt`. The legacy `sni-only.txt` and `full-proxy.txt` files are not used by the collector's subscription workflow.
 
-- Requires explicit `security=tls`, a valid endpoint, authentication field, supported transport, and a domain-style SNI.
-- Resolves public IPv4 addresses for domain endpoints without testing TCP connectivity.
-- Keeps the domain form for Full proxy and emits IP-host variants for SNI-only compatibility.
-- Selects up to 100 links per file using configuration completeness first, with randomization among equal-quality candidates. Domain/IP variants both count toward the limit.
-- `all.txt` is retained if fewer than 3 candidates are available. The category files are updated independently when at least 1 suitable link exists.
-- Duplicate links are removed. Collection runs every 15 minutes and can also be started manually in GitHub Actions.
+## Collection rules
 
-## Important compatibility note
+- Only VLESS and Trojan links with explicit `security=tls` are included.
+- Supported transports are WS, TCP, RAW, and gRPC.
+- Complete share links are retained; credentials, ports, transport settings, paths, host headers, fingerprints, fragments, and other query parameters are not intentionally rewritten.
+- Configurations are not connection-tested. DNS resolution and IP reachability are not requirements for inclusion.
+- All countries are accepted.
+- Duplicate complete links are removed.
+- The collector does not impose a fixed 100-link output limit.
+- A source that cannot be read is skipped; other sources continue.
+- If a run finds no eligible links, the existing `all.txt` is preserved.
 
-SNI-GUI's current importer uses the active profile IP when a share link's host is a domain; numeric IP hosts are copied directly into the profile. Therefore, use the IP-form links in `sni-only.txt`. The domain form in `full-proxy.txt` is intended for Full proxy clients; the IP variants are also included when DNS returns public IPv4 addresses. This collector performs structural checks only, not connection tests. It cannot guarantee that a public server or CDN IP is reachable or suitable in practice.
+## SNI handling
 
-Public third-party configurations may be untrusted, unstable, or unsafe. Do not use them for sensitive accounts.
+A valid existing SNI is preserved. If the SNI is missing or invalid, one domain is selected independently at random from this fixed list and added/replaced as the SNI parameter:
+
+```text
+hcaptcha.com
+www.sciencedirect.com
+auth.vercel.com
+chess.com
+unpkg.com
+static.cloudflareinsights.com
+www.speedtest.net
+```
+
+No other configuration parameter is deliberately changed.
+
+## Source discovery depth
+
+Starting from `sub/ProxyIP.md`, the collector extracts only directly linked GitHub repositories. For qualifying repositories it checks all accessible branches, recursively examines repository files, and inspects text-based release assets. Repositories without ProxyIP evidence are skipped.
+
+The GitHub Actions workflow runs once every 24 hours and can also be started manually. A push to the collector script or workflow also triggers a run.
+
+## Safety and limitations
+
+Structural validation confirms URI shape, protocol, TLS, endpoint, and supported transport; it does not prove that a server works or that a selected SNI is accepted by the remote service. Public third-party configurations are untrusted and may be unstable. Do not use them for sensitive accounts.
