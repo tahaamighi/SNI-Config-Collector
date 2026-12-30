@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collect TLS VLESS/Trojan links from GitHub repositories linked by NiREvil/vless."""
 from __future__ import annotations
-import ipaddress, os, random, re, sys
+import base64, ipaddress, os, random, re, sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 import requests
@@ -44,7 +44,17 @@ def text_response(url: str, limit: int = MAX_FILE_BYTES) -> str:
     data = request(url).content
     if len(data) > limit or b"\x00" in data[:4096]:
         return ""
-    return data.decode("utf-8-sig", errors="ignore")
+    content = data.decode("utf-8-sig", errors="ignore")
+    compact = re.sub(r"\\s+", "", content)
+    if len(compact) >= 24 and re.fullmatch(r"[A-Za-z0-9_+/=-]+", compact):
+        try:
+            decoded = base64.b64decode(compact + "=" * (-len(compact) % 4), altchars=b"-_", validate=False)
+            decoded_text = decoded.decode("utf-8", errors="ignore")
+            if re.search(r"(?i)(?:vless|trojan)://", decoded_text):
+                return decoded_text
+        except Exception:
+            pass
+    return content
 
 def github_repositories(markdown: str) -> list[str]:
     found = {ROOT_REPO}
