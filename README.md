@@ -7,7 +7,7 @@ The collector reads that section and checks only the URLs listed there, includin
 ## Subscription
 
 - **[all.txt](https://raw.githubusercontent.com/tahaamighi/SNI-Config-Collector/main/all.txt)** — the single combined subscription intended for SNI-GUI.
-- [sources.txt](https://raw.githubusercontent.com/tahaamighi/SNI-Config-Collector/main/sources.txt) — scanned repository/branch/file and release-asset references for diagnostics.
+- [sources.txt](https://raw.githubusercontent.com/tahaamighi/SNI-Config-Collector/main/sources.txt) — source URLs from the NiREvil XRAY section that returned eligible configurations.
 
 SNI-GUI should import only `all.txt`. The legacy `sni-only.txt` and `full-proxy.txt` files are not used by the collector's subscription workflow.
 
