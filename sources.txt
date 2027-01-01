@@ -1,4 +1,4 @@
-https://raw.githubusercontent.com/10ium/ScrapeAndCategorize/refs/heads/main/output_configs/Vless.txt
+https://raw.githubusercontent.com/10ium/V2Hub3/main/merged_base64
 https://raw.githubusercontent.com/BlueKnightNet/blueknight_net-sub-link/refs/heads/blue-knight-net/BlueKnight.txt
 https://raw.githubusercontent.com/liketolivefree/kobabi/main/sub_all.txt
 https://raw.githubusercontent.com/shabane/kamaji/master/hub/merged.txt
